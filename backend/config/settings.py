@@ -59,6 +59,10 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    # sandcorp-kit(#250): 감사 문맥 → 테넌트·세션 주체 순서(키트 예시와 같다). `ScopeMiddleware`·
+    # `BearerMiddleware`·`CredentialBoundary`는 1차에 넣지 않는다(토큰 검증은 아직 authkit).
+    "sandcorp_kit.audit.middleware.AuditMiddleware",
+    "sandcorp_kit.core.middleware.TenantMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -134,7 +138,8 @@ AUTH_CLIENT_ID = env("AUTH_CLIENT_ID")
 AUTH_CLIENT_SECRET = env("AUTH_CLIENT_SECRET")
 
 # sandcorp-kit(#250). 1차: 설치·owner 시드·요청 브리지·감사·MCP 이전 — 토큰 검증은 계속 authkit이고
-# 키트 미들웨어는 아직 붙이지 않는다. 사용자는 소유자 1인뿐이라 단일 테넌트(기본 테넌트는 처음 쓸 때
+# 키트 `AuditMiddleware`·`TenantMiddleware`만 붙인다(MIDDLEWARE). 사용자는 소유자 1인뿐이라
+# 단일 테넌트(기본 테넌트는 처음 쓸 때
 # 자동 생성). 역할은 기본 `owner`(스코프 `*`)만 쓴다.
 SANDCORP_KIT = {"TENANCY": "single"}
 # 키트 `kit_core.E141`(오류 — migrate도 막는다): 기본 메일 연결은 키트 가드여야 한다.

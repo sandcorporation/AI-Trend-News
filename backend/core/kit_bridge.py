@@ -1,0 +1,148 @@
+"""authkit 토큰 → 키트 `Principal` 요청 브리지(#250 티켓 3).
+
+1차에서 토큰 검증은 계속 authkit이다. 검증을 통과한 요청에 키트 `Principal`을 붙여
+감사 행위자(`AuditMiddleware`가 기록 순간 읽는 `request_principal`)를 정한다.
+
+- `bind_request` — 소유자 시드 → `Principal` → `set_request_principal`. 원본 토큰 문맥은
+  열지 않는다.
+- `CurrentToken`·`current_token()`·`token_context()` — 평면 스코프(`admin`·`editor`·`login`)와
+  `exp`를 읽는 유일한 길. MCP 뷰 어댑터만 `try/finally` 범위로 연다.
+- `BridgedBearerAuth` — ninja `auth=`. `request.auth`는 여전히 authkit `AccessToken`이다.
+- `kit_access_token` — 키트 전송 어댑터(티켓 5)가 쓰는 키트 `AccessToken`으로의 변환.
+
+`Actor`는 진입점이 정한다(MCP editor 도구 `EDITOR`, 관리 도구·관리자 API·admin `OWNER`). 키트
+`Principal`에서 `Actor`를 유도하지 않는다 — 두 스코프를 가진 토큰의 editor 도구 호출이 소유자
+규칙을 우회하게 되기 때문이다. `Principal`은 감사 행위자·스코프 확인용이다.
+"""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from typing import Literal
+
+from django.conf import settings
+from django.http import HttpRequest
+from sandcorp_authkit.django import BearerAuth
+from sandcorp_authkit.tokens import AccessToken as AuthkitAccessToken
+from sandcorp_kit.auth.tokens import AccessToken as KitAccessToken
+from sandcorp_kit.auth.tokens import TrustedIssuer
+from sandcorp_kit.core.context import current_tenant
+from sandcorp_kit.core.models import Membership
+from sandcorp_kit.core.principal import Principal
+from sandcorp_kit.core.tenancy import set_request_principal
+from sandcorp_kit.perm.effective import delegated_scopes
+
+from core.kit_scopes import to_kit
+from core.kit_seed import owner_user, seed_owner, seeding_as
+
+type BridgeVia = Literal["api", "mcp"]
+
+
+@dataclass(frozen=True, slots=True)
+class CurrentToken:
+    """요청의 원본 토큰 값. `scopes`는 **평면** 원본(`admin`·`editor`·`login`)이다."""
+
+    sub: str
+    client_id: str
+    scopes: frozenset[str]
+    exp: int
+
+    @classmethod
+    def from_authkit(cls, token: AuthkitAccessToken) -> CurrentToken:
+        return cls(sub=token.sub, client_id=token.client_id, scopes=token.scopes, exp=token.exp)
+
+    @classmethod
+    def from_kit(cls, access: KitAccessToken) -> CurrentToken:
+        """키트 검증 경로(2차). 키트 선행 K-B가 보존하는 원본 `raw_scopes`를 쓴다 — 별칭이
+        적용된 `access.scopes`를 쓰면 평면 스코프가 사라진다. 아직 키트에 없으면 오류다."""
+        raw_scopes: frozenset[str] | None = getattr(access, "raw_scopes", None)
+        if raw_scopes is None:
+            raise TypeError("키트 AccessToken에 raw_scopes가 없다 — 키트 선행 K-B 이전 판")
+        return cls(
+            sub=access.sub, client_id=access.client_id, scopes=frozenset(raw_scopes), exp=access.exp
+        )
+
+
+_current_token: ContextVar[CurrentToken] = ContextVar("news_current_token")
+
+
+def current_token() -> CurrentToken:
+    """`token_context` 안에서만 부른다. 밖이면 `LookupError`."""
+    return _current_token.get()
+
+
+@contextmanager
+def token_context(current: CurrentToken) -> Iterator[CurrentToken]:
+    """MCP 뷰 어댑터가 요청 범위로만 연다. 도구가 예외를 던져도 요청이 끝나면 비어야 한다."""
+    reset = _current_token.set(current)
+    try:
+        yield current
+    finally:
+        _current_token.reset(reset)
+
+
+def bind_request(request: HttpRequest, token: AuthkitAccessToken, *, via: BridgeVia) -> Principal:
+    """검증된 토큰의 소유자 `Principal`을 요청에 붙인다.
+
+    기본 테넌트 문맥은 `TenantMiddleware`가 이미 열었다. 시드(소유자 `User`·`FederatedSubject`·
+    멤버십·owner 역할)는 토큰 주체를 행위자로 하는 `seeding_as` 안에서 한다 — 주체를 붙이기 전이라
+    그 밖에서는 `owner.seed` 이벤트가 `anonymous`로 남는다.
+    """
+    with seeding_as(sub=token.sub, client_id=token.client_id, via=via):
+        user, created = owner_user()
+        seed_owner(user_created=created)
+    tenant = current_tenant()
+    membership = Membership.objects.filter(tenant=tenant, user=user).first()
+    principal = Principal(
+        iss=settings.AUTH_ISSUER,
+        sub=token.sub,
+        kind="user",
+        via=via,
+        user_id=str(user.pk),
+        client_id=token.client_id,
+        tenant_id=tenant.pk,
+        membership_id=None if membership is None else membership.pk,
+        scopes=(
+            frozenset()
+            if membership is None
+            else delegated_scopes(to_kit(token.scopes), membership.pk)
+        ),
+        display=user.get_username(),
+    )
+    set_request_principal(request, principal)
+    return principal
+
+
+class BridgedBearerAuth(BearerAuth):
+    """authkit 검증을 그대로 쓰고 통과하면 `bind_request(via="api")`. `request.auth`는 authkit
+    `AccessToken`이라 기존 핸들러는 그대로다. 401/403·`install_bearer_errors`도 그대로."""
+
+    def __call__(self, request: HttpRequest) -> AuthkitAccessToken:
+        token = super().__call__(request)
+        bind_request(request, token, via="api")
+        return token
+
+
+def kit_access_token(token: AuthkitAccessToken) -> KitAccessToken:
+    """authkit 토큰 → 키트 `AccessToken`(티켓 5의 키트 전송 어댑터용).
+
+    `jti`·`iat`·`exp`를 그대로 옮겨 감사·로그가 읽을 수 있게 한다.
+    """
+    issuer = TrustedIssuer(
+        iss=settings.AUTH_ISSUER,
+        jwks_uri=f"{settings.AUTH_ISSUER}/.well-known/jwks.json",
+        audience=settings.AUTH_RESOURCE,
+    )
+    return KitAccessToken(
+        issuer=issuer,
+        sub=token.sub,
+        client_id=token.client_id,
+        scopes=token.scopes,
+        jti=token.jti,
+        iat=token.iat,
+        exp=token.exp,
+        kid="",
+        tenant=None,
+        claims={"aud": settings.AUTH_RESOURCE},
+    )

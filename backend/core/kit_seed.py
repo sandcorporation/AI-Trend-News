@@ -9,6 +9,8 @@
 """
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -16,9 +18,11 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import User
 from django.db import transaction
 from django.utils import timezone
+from sandcorp_kit.audit.context import audit_context, current_audit_context
 from sandcorp_kit.auth.models import FederatedSubject
-from sandcorp_kit.core.context import default_tenant
+from sandcorp_kit.core.context import default_tenant, with_default_tenant
 from sandcorp_kit.core.models import Membership
+from sandcorp_kit.core.principal import Principal, Via
 from sandcorp_kit.perm.conf import OWNER
 from sandcorp_kit.perm.models import Role, RoleAssignment
 from sandcorp_kit.perm.sync import sync_roles
@@ -34,6 +38,49 @@ class SeedResult:
     federated: bool = False
     membership: bool = False
     role: bool = False
+
+
+@contextmanager
+def seeding_as(*, sub: str, client_id: str, via: Via) -> Iterator[None]:
+    """주체를 붙이기 전에 일어나는 시드·승격의 감사 행위자를 토큰 주체로 정하는 유일한 문맥.
+
+    기본 테넌트 문맥 + 토큰 주체 `audit_context`(`display=sub` — 소유자 `User.username`이 토큰
+    `sub`라 같은 사람이다). 바깥 감사 문맥의 `request_id`·`ip`를 물려받아 같은 요청의 다른
+    이벤트와 묶이고, 블록이 끝나면 바깥 문맥으로 돌아온다. 로그인 콜백(`via="web"`)과 요청
+    브리지(`via="api"|"mcp"`)는 세션·요청 주체가 아직 없으므로 이것 없이는 행위자가
+    `anonymous`가 된다.
+    """
+    outer = current_audit_context()
+    principal = Principal(
+        iss=settings.AUTH_ISSUER,
+        sub=sub,
+        kind="user",
+        via=via,
+        client_id=client_id,
+        display=sub,
+    )
+    with (
+        with_default_tenant(),
+        audit_context(
+            principal,
+            request_id="" if outer is None else outer.request_id,
+            ip="" if outer is None else outer.ip,
+        ),
+    ):
+        yield
+
+
+def owner_user() -> tuple[User, bool]:
+    """소유자 `User(username=AUTH_OWNER_SUB)`를 돌려준다(없으면 만든다). 반환: (사용자, 만들었나).
+
+    로그인 한 번 없이 유효 토큰이 먼저 온 새 DB용. 비밀번호는 쓸 수 없게 하고 staff·superuser
+    플래그는 켜지 않는다 — 켜는 것은 `login_callback`의 몫이다.
+    """
+    user, created = get_user_model().objects.get_or_create(username=settings.AUTH_OWNER_SUB)
+    if created:
+        user.set_unusable_password()
+        user.save(update_fields=["password"])
+    return user, created
 
 
 def ensure_owner_membership(user: User) -> tuple[Membership, bool, bool]:
