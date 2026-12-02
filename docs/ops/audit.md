@@ -64,12 +64,11 @@
 
 ## IP 한계
 
-- 감사 행의 `ip`는 `REMOTE_ADDR`뿐이다. 키트는 `X-Forwarded-For`를 믿지 않는다.
-- 운영은 리버스 프록시 뒤에서 도므로 `ip`에는 **프록시 주소**가 남고 실제 접속자 주소가 아니다.
-- 확인 결과: 앱은 프록시 주소를 `REMOTE_ADDR`로 복원하지 않는다. gunicorn은 `REMOTE_ADDR`를 접속 상대(프록시)로
-  두고 `X-Forwarded-For`는 문의 제한(`core/public.py`)만 따로 읽는다. 소유자 1인 사이트라 감사에 접속자 IP가 꼭
-  필요하지는 않아 그대로 두었다. 필요해지면 프록시 주소만 믿는 복원 미들웨어를 `AuditMiddleware` 앞에 두고 시험으로
-  고정한다.
+- 키트 `AUDIT["TRUSTED_PROXIES"]`(CIDR 목록, 비면 `REMOTE_ADDR`만)·`AUDIT["IP_STORAGE"]`(`raw`·`truncate`·`hash`·`omit`)가
+  있다. 이 사이트는 `TRUSTED_PROXIES`를 설정하지 않아 감사 행의 `ip`에는 `REMOTE_ADDR`, 곧 리버스 프록시 뒤에서 도는
+  운영에서는 **프록시 주소**가 남고 실제 접속자 주소가 아니다. 필요하면 앞단 프록시 주소로 그 설정을 켠다(시험으로 고정).
+- gunicorn은 `REMOTE_ADDR`를 접속 상대(프록시)로 두고 `X-Forwarded-For`는 문의 제한(`core/public.py`)만 따로 읽는다.
+  소유자 1인 사이트라 감사에 접속자 IP가 꼭 필요하지는 않아 그대로 두었다.
 
 ## MCP 도구 호출(`mcp.tool.called`)
 
@@ -82,19 +81,25 @@
   **도구를 더하면 `AUDIT_ARGS`에도 반드시 적는다** — `"*": []`는 깜빡했을 때의 안전망이고
   `test_audit_args_cover_every_tool`·`test_audit_args_keep_only_identifiers`·`test_mcp_audit_has_no_content`가 막는다.
   입력 검증에 떨어진 호출은 인자 값을 전부 `***`로 가린다.
+- 키트 전송으로 바뀐 동작(받아들였다): 도구 안의 예기치 않은 예외는 JSON-RPC `-32603`이 아니라 `result.isError` +
+  `internal_error`(내용 없는 문구), `"arguments": null`은 `-32602`(옛 앱은 `{}`로 봄), 본문 상한은 Django 기본 2.5MB에서
+  키트의 1MB로 줄어 넘으면 413이다. 입력 검증 실패의 `-32602 invalid_args`·서비스 오류의 `structuredContent`·편집자의
+  admin 도구 호출 403·`Origin` 검사·2025-03-26 배치는 `CLAUDE.md`의 「MCP(#255)」.
+- `Origin` 허용 목록은 `SITE_URL`·`https://claude.ai`와 환경 변수 `MCP_ALLOWED_ORIGINS`다. 목록 밖 Origin은 인증 뒤 403
+  `origin_forbidden`이고 키트 보안 기록(`SecurityEvent`)에 `mcp.origin`으로 남는다 — 이 기록이 늘면 커넥터의 Origin이 목록에 없다는 뜻이다.
 - 읽기 도구(`list_*`·`read_item`·`whoami`) 성공 호출도 기본으로 행을 남긴다(`AUDIT_READ_TOOLS="all"`). 편집 슬롯(하루 3번)
   한 번에 도구를 수십~백 번 부르므로 하루 수백 행이다. 줄이려면 `"off"`(성공 읽기 호출 없음)나 0~1 비율(샘플링)을 쓴다 —
   쓰기 호출·실패·인자 거부는 어느 설정에서도 남는다.
 
 ## 감사 행 보존·정리
 
-- 정리 명령은 아직 없다. 키트 해시 사슬은 끄고(`HASH_CHAIN=False`) 있어 행을 지워도 검증이 깨지지 않지만, 이 사이트에는 감사 행을
-  지우는 코드가 없다. 하루 수백 행이면 1년에 수만 행(MySQL에서 수십 MB 이하)이라 기본은 **무기한 보존**이다.
-- 기준: 쓰기·오류·거부 행(`mcp.tool.called`의 `outcome != ok` 포함)과 `news.*`·`owner.*`는 지우지 않는다. 읽기 도구의 성공 행만
-  정리 대상이 될 수 있다 — 보존 일수는 **90일**로 정하고, 읽기 호출 행이 100만을 넘거나 1년이 지나 부담이 되면
-  (`AuditEvent.objects.filter(action="mcp.tool.called", result="ok", meta__outcome="ok", ...)`로 읽기 도구만 골라) `prune_items`에
-  한 단계로 더한다(`news.retention.prune` 이벤트에 건수만 남기는 같은 방식, 시험 포함). 그 전에 `AUDIT_READ_TOOLS`를 낮추는 것이 더 싸다.
-- 정리를 구현하기 전까지 이 절이 기준이다. 구현은 별도 이슈다.
+- 정리 명령은 아직 없다. 키트 해시 사슬은 끄고(`HASH_CHAIN=False`) 있어 행을 지워도 검증이 깨지지 않지만 이 사이트에는 감사 행을
+  지우는 코드가 없다. 하루 수백 행이면 1년에 수만 행(MySQL에서 수십 MB 이하)이다.
+- 보존: 구현 전에는 무기한, 구현하면 읽기 도구 성공 행만 90일(#271)이다. 쓰기·오류·거부 행(`mcp.tool.called`의
+  `outcome != ok` 포함)과 `news.*`(`news.owner.*` 포함)는 지우지 않는다.
+- 구현할 때 고르는 조건: `AuditEvent.objects.filter(action="mcp.tool.called", result="ok", meta__outcome="ok",
+  target_id__in=<읽기 도구 이름>, ...)` — 도구 이름을 명시해 쓰기 도구의 성공 행이 섞이지 않게 한다. 그 전에
+  `AUDIT_READ_TOOLS`를 낮추는 것이 더 싸다.
 
 ## 키트 미들웨어의 부수 효과
 
@@ -144,4 +149,6 @@
   `via=web`, `meta.fields`에 바뀐 칸 이름만).
 - MCP 한 번(`whoami`)을 부르면 `action=mcp.tool.called`·`via=mcp`·`meta.args={}` 행이 생기고, `update_article` 같은 본문 있는 도구를
   부른 행의 `meta.args`에 제목·요약 문자열이 없다(길이만).
+- **실제 claude.ai 커넥터로 `tools/list`(26개)와 편집 루틴 1회**를 돌려 본다. 그 뒤 `SecurityEvent`에 `mcp.origin` 행이 0건이다
+  (있으면 그 Origin을 `MCP_ALLOWED_ORIGINS`에 더한다 — 편집자 루틴이 403으로 멈춘다).
 - 운영 `whoami`가 평면 스코프(`admin`·`editor`)와 원본 `expires_at`을 돌려준다.

@@ -272,6 +272,12 @@ def test_mcp_origin_rejected(client: Client, token_signer: Signer) -> None:
     )  # fmt: skip
     assert ok.status_code == 200
 
+    connector = client.post(
+        "/mcp", json.dumps(ping), content_type="application/json",
+        headers={**headers, "Origin": "https://claude.ai"},
+    )  # fmt: skip
+    assert connector.status_code == 200  # claude.ai 커넥터가 Origin을 보내도 막지 않는다
+
     anonymous = client.post(
         "/mcp", json.dumps(ping), content_type="application/json",
         headers={"Origin": "https://evil.example"},

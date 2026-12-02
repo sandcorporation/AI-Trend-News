@@ -238,14 +238,15 @@ def test_binding_to_another_user_seeds_and_warns_only_once(
 
 
 def test_disabled_membership_fast_path_writes_nothing_and_has_no_scopes() -> None:
-    """빠른 길의 비활성 멤버십: 시드가 되살리지도 배정하지도 않고, `Principal`은 그 멤버십을
+    """빠른 길의 비활성 멤버십: 시드가 되살리지 않고, `Principal`은 그 멤버십을
     가리키되 스코프는 빈 집합이다(#265)."""
     first, _ = bound(authkit_token())
     assert first.membership_id is not None
     membership = Membership.objects.get(pk=first.membership_id)
     membership.status = Membership.Status.DISABLED
     membership.save()
-    RoleAssignment.objects.filter(membership=membership).delete()
+    # 역할 배정은 남긴 채 멤버십만 비활성 — 스코프가 없는 까닭이 비활성 그 자체임을 고정한다.
+    assert RoleAssignment.objects.filter(membership=membership, role__key="owner").exists()
 
     with CaptureQueriesContext(connection) as ctx:
         second, _ = bound(authkit_token())
@@ -255,7 +256,7 @@ def test_disabled_membership_fast_path_writes_nothing_and_has_no_scopes() -> Non
     assert second.scopes == frozenset()
     membership.refresh_from_db()
     assert membership.status == Membership.Status.DISABLED
-    assert not RoleAssignment.objects.filter(membership=membership).exists()
+    assert RoleAssignment.objects.filter(membership=membership, role__key="owner").exists()
 
 
 def test_seeding_as_inherits_request_id_and_restores_context() -> None:

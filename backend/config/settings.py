@@ -148,9 +148,10 @@ SANDCORP_KIT = {
     # MCP(#255): 전송·도구 레지스트리는 키트 mcp, 토큰 검증은 계속 authkit(`mcpserver.views`).
     "MCP": {
         "RESOURCE": AUTH_RESOURCE,
-        # 브라우저 Origin이 오는 요청만 본다(MCP 커넥터는 보통 Origin 없이 서버에서 온다).
-        # 다른 클라이언트 origin이 필요하면 쉼표로 이어 `MCP_ALLOWED_ORIGINS`에 더한다.
-        "ALLOWED_ORIGINS": [SITE_URL, *env_list("MCP_ALLOWED_ORIGINS")],
+        # `Origin` 헤더가 있는 요청만 이 목록을 본다(없으면 통과). claude.ai 커넥터가 보낼 수 있어
+        # 키트 명세 예시와 같게 기본에 넣는다 — Bearer가 필수라 이 origin을 열어도 잃는 것이 없다.
+        # 다른 클라이언트 origin은 쉼표로 이어 `MCP_ALLOWED_ORIGINS`에 더한다.
+        "ALLOWED_ORIGINS": [SITE_URL, "https://claude.ai", *env_list("MCP_ALLOWED_ORIGINS")],
         "SERVER_NAME": "sandcorp-news",
         "SERVER_VERSION": "0.1.0",
         "INSTRUCTIONS": (
@@ -161,7 +162,8 @@ SANDCORP_KIT = {
         ),
         # 호출 감사(`mcp.tool.called`) `meta.args`에 값을 남길 인자 — 목록 밖 인자는 길이만 남는다.
         # 설정하지 않은 도구는 키트 기본(인자 전체 저장)이라 본문(요약·분석·포스트 문구·메모)이
-        # 감사 표에 쌓인다. 그래서 모든 도구를 여기 적고(`tests/test_mcp_audit.py`가 누락을 막는다)
+        # 감사 표에 쌓인다. 그래서 모든 도구를 여기 적고(`tests/test_mcp_kit.py`의
+        # `test_audit_args_cover_every_tool`·`..._keep_only_identifiers`가 누락을 막는다)
         # `"*"`는 새 도구를 깜빡했을 때의 안전망(전부 길이만)이다. 값은 id·플래그·건수·slug 같은
         # 식별자에 한한다 — 본문성 인자는 목록에 넣지 않는다.
         "AUDIT_ARGS": {
