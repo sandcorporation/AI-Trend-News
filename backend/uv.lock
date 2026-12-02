@@ -672,7 +672,7 @@ dependencies = [
     { name = "mysqlclient" },
     { name = "pillow" },
     { name = "sandcorp-authkit", extra = ["django"] },
-    { name = "sandcorp-kit", extra = ["auth", "mcp"] },
+    { name = "sandcorp-kit", extra = ["auth", "mcp", "privacy"] },
     { name = "sentry-sdk", extra = ["django"] },
     { name = "whitenoise" },
 ]
@@ -699,7 +699,7 @@ requires-dist = [
     { name = "mysqlclient", specifier = ">=2.3.0" },
     { name = "pillow", specifier = ">=13.0.0" },
     { name = "sandcorp-authkit", extras = ["django"], git = "ssh://git@github.com/sandcorporation/sandcorp-auth.git?subdirectory=clients%2Fpython&tag=authkit-v0.2.0" },
-    { name = "sandcorp-kit", extras = ["auth", "mcp"], git = "ssh://git@github.com/sandcorporation/sandcorp-kit.git?subdirectory=django&tag=django-v0.4.0" },
+    { name = "sandcorp-kit", extras = ["auth", "mcp", "privacy"], git = "ssh://git@github.com/sandcorporation/sandcorp-kit.git?subdirectory=django&tag=django-v0.4.0" },
     { name = "sentry-sdk", extras = ["django"], specifier = ">=2.74.0" },
     { name = "whitenoise", specifier = ">=6.12.0" },
 ]
@@ -1005,6 +1005,9 @@ auth = [
 mcp = [
     { name = "pydantic" },
     { name = "pyjwt", extra = ["crypto"] },
+]
+privacy = [
+    { name = "cryptography" },
 ]
 
 [[package]]

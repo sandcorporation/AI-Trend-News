@@ -59,6 +59,12 @@ services:
       DJANGO_DEBUG: "0"
       # 오류 수집 release = 배포한 이미지의 커밋 sha(#168). jenkins-shared sandcorpDeploy가 넣고 로컬은 비어도 된다.
       SENTRY_RELEASE: ${SANDCORP_IMAGE_SHA:-}
+    # 파기 원장(#274): 보관 기간이 지나 파기한 행마다 한 줄(개인정보 없음)을 DB 밖 추가 전용 폴더에
+    # 먼저 적는다 — 백업에서 DB를 되살려도 이미 파기한 행을 알아채고 다시 지울 수 있게. 호스트 폴더는
+    # uid 1000(이미지의 `app` 사용자) 소유여야 하고 DB 백업과 다른 곳에도 복사한다
+    # (docs/ops/personal-data.md). 쓰는 컨테이너는 scheduler뿐이다(web은 마운트하지 않는다).
+    volumes:
+      - ${PURGE_LEDGER_DIR:-/data/news/purge}:/var/lib/news/purge
     healthcheck:
       test: [CMD, python, manage.py, check_heartbeat, scheduler]
       interval: 30s
