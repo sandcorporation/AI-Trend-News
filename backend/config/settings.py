@@ -35,6 +35,15 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    # sandcorp-kit(#250). `core`보다 앞에 둔다 — `post_migrate`에서 키트 전역 역할이 먼저
+    # 동기화되고, `core.kit_seed`가 그 역할에 배정한다.
+    # `mcpserver`는 키트 mcp의 `mcp_tools.py` 자동 발견용.
+    "sandcorp_kit.core",
+    "sandcorp_kit.audit",
+    "sandcorp_kit.perm",
+    "sandcorp_kit.auth",
+    "sandcorp_kit.mcp",
+    "mcpserver",
     "core",
     "collection",
     "articles",
@@ -123,6 +132,22 @@ AUTH_RESOURCE = f"{SITE_URL}/mcp"
 AUTH_OWNER_SUB = env("AUTH_OWNER_SUB")
 AUTH_CLIENT_ID = env("AUTH_CLIENT_ID")
 AUTH_CLIENT_SECRET = env("AUTH_CLIENT_SECRET")
+
+# sandcorp-kit(#250). 1차: 설치·owner 시드·요청 브리지·감사·MCP 이전 — 토큰 검증은 계속 authkit이고
+# 키트 미들웨어는 아직 붙이지 않는다. 사용자는 소유자 1인뿐이라 단일 테넌트(기본 테넌트는 처음 쓸 때
+# 자동 생성). 역할은 기본 `owner`(스코프 `*`)만 쓴다.
+SANDCORP_KIT = {"TENANCY": "single"}
+# 키트 `kit_core.E141`(오류 — migrate도 막는다): 기본 메일 연결은 키트 가드여야 한다.
+# 이 사이트는 메일을 보내지 않는다(문의는 portfolio 전송). 실제 백엔드는 키트 기본(SMTP)이다.
+MAILERS = {"default": {"BACKEND": "sandcorp_kit.core.mail.GuardedBackend"}}
+# 키트 `kit_auth.W001`: 세션 쿠키 Secure. 운영은 프록시 뒤 https(SECURE_PROXY_SSL_HEADER)라
+# 안전하고 로컬 `DJANGO_DEBUG=1`은 http라 꺼 둔다.
+SESSION_COOKIE_SECURE = not DEBUG
+# `kit_auth.W005`(CredentialBoundary를 CSRF 앞에 두라)는 모드와 무관하게 CSRF 미들웨어만
+# 있으면 난다. 이 미들웨어는 세션+Bearer 요청을 400으로 막는 동작 변화라 1차에 넣지 않으므로
+# 이 경고만 유예한다.
+# 토큰 검증을 키트로 옮길 때(티켓 6) `CredentialBoundary`를 넣고 이 유예를 지운다.
+SILENCED_SYSTEM_CHECKS = ["kit_auth.W005"]
 
 # Collection (#28): items published more than this many days before collection are not stored as
 # Item (only SeenUrl), so a first run on a feed with years of archive does not flood the queue.

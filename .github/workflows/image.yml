@@ -6,7 +6,7 @@
 #   - main push의 release.yml(workflow_call)과 수동 실행만. pull_request·pull_request_target으로 이미지를 굽거나 올리지 않는다.
 #   - packages: write는 이 워크플로에만. 로그인은 GITHUB_TOKEN 하나, 다른 secrets 없음.
 #   - self-hosted·QEMU 없음. 액션은 공식(actions/*·docker/*)만, SHA 고정.
-#   - build-args는 비밀이 아니다(AUTHKIT_VIA_HTTPS=1: 공개 저장소 sandcorp-auth를 https로 받기). 로그는 공개다.
+#   - build-args는 비밀이 아니다(AUTHKIT_VIA_HTTPS=1: 공개 저장소 sandcorp-auth·sandcorp-kit를 https로 받기). 로그는 공개다.
 #
 # 이미지마다 잡 하나(strategy.matrix.include) — 지금은 sandcorp-news 하나(web·scheduler가 같은 이미지).
 # 이름·태그·라벨은 옛 Jenkins 빌드(jenkins-shared resources/sandcorp/build-image.sh)와 같다:
