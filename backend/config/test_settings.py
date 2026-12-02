@@ -20,7 +20,8 @@ def _test_key() -> str:
     return base64.urlsafe_b64encode(secrets.token_bytes(32)).decode().rstrip("=")
 
 
-os.environ["KIT_ENCRYPTION_KEYS"] = f"ttest:{_test_key()}"
+TEST_KIT_KEY_MATERIAL = _test_key()  # 키가 바뀌는 시험이 옛 키를 복구 키로 다시 적재할 때 쓴다
+os.environ["KIT_ENCRYPTION_KEYS"] = f"ttest:{TEST_KIT_KEY_MATERIAL}"
 os.environ["KIT_BLIND_INDEX_KEY"] = f"btest:{_test_key()}"
 os.environ["KIT_RECOVERY_KEYS"] = ""
 
