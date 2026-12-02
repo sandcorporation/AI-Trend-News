@@ -123,3 +123,83 @@ def test_kit_0_4_0_checks_do_not_grow() -> None:
     assert not {"kit_auth.E005", "kit_core.W181", "kit_auth.W001"} & deploy_ids
     assert "ON_BEARER_REJECTED" not in settings.SANDCORP_KIT.get("AUTH", {})
     assert "CRYPTO" not in settings.SANDCORP_KIT
+
+
+def test_w005_silenced_only_in_off_bundle(bundle: str) -> None:
+    """유예 목록(`SILENCED_SYSTEM_CHECKS`)은 끈 묶음에만 있다 — 켠 묶음은 `CredentialBoundary`가
+    CSRF 앞에 있어 `kit_auth.W005`가 나지 않는다(미들웨어 위치가 맞다는 증거)."""
+    ids = {m.id for m in run_checks() if m.id}
+    if bundle == "off":
+        assert settings.SILENCED_SYSTEM_CHECKS == ["kit_auth.W005"]
+        assert "kit_auth.W005" in ids
+    else:
+        assert settings.SILENCED_SYSTEM_CHECKS == []
+        assert not {i for i in ids if i.startswith("kit_")}
+        assert not {
+            i
+            for i in run_checks(include_deployment_checks=True)
+            if i.id and i.id.startswith("kit_")
+        }
+        # 켠 묶음에서도 `ON_BEARER_REJECTED`는 기본(없음)이라 새 점검(E005·W181)이 나지 않는다.
+        assert "ON_BEARER_REJECTED" not in settings.SANDCORP_KIT["AUTH"]
+        call_command("check", fail_level="WARNING")
+
+
+@pytest.mark.django_db
+def test_kit_failure_injection_then_off_bundle_recovers(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, owner_membership: object
+) -> None:
+    """켠 묶음에서 키트 검증이 실패하면(401) 환경 변수를 내려(끈 묶음) 같은 토큰이 다시 통과한다."""
+    from django.test import Client
+    from sandcorp_kit.auth import resource
+    from sandcorp_kit.auth.tokens import TokenRejected
+
+    from tests.conftest import Signer
+    from tests.test_kit_resource_auth import API, bearer
+
+    signer: Signer = request.getfixturevalue("token_signer")
+    token = signer.token()
+    request.getfixturevalue("kit_on")
+
+    def broken(*args: object, **kwargs: object) -> None:
+        raise TokenRejected("signature")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(resource, "validate_access_token", broken)
+        assert Client().get(API, headers=bearer(token)).status_code == 401
+
+    # 롤백: 설정 묶음을 끈 쪽으로 되돌린다(환경 변수를 내리고 재시작하는 것과 같다).
+    from config import kit_switch
+
+    off = kit_switch.build(
+        on=False,
+        base_middleware=[
+            m
+            for m in settings.MIDDLEWARE
+            if m not in {kit_switch.BOUNDARY, kit_switch.BEARER, kit_switch.SCOPE}
+        ],
+        issuer=settings.AUTH_ISSUER,
+        resource=settings.AUTH_RESOURCE,
+    )
+    with pytest.MonkeyPatch.context() as rolled_back:
+        rolled_back.setattr(settings, "KIT_AUTH_ENABLED", False)
+        rolled_back.setattr(settings, "MIDDLEWARE", off.middleware)
+        assert Client().get(API, headers=bearer(token)).status_code == 200
+
+
+@pytest.mark.django_db
+def test_inactive_owner_user_behavior(
+    bundle: str, token_signer: object, owner_membership: tuple[object, object]
+) -> None:
+    """비활성 소유자 `User`: 켠 묶음은 키트가 `inactive_user` 401로 거절한다(변화로 문서화).
+    끈 묶음(authkit)은 사용자 활성 여부를 보지 않아 통과한다 — 소유자 사용자는 로그인이 만든다."""
+    from django.contrib.auth import get_user_model
+    from django.test import Client
+
+    from tests.conftest import Signer
+    from tests.test_kit_resource_auth import API, bearer
+
+    assert isinstance(token_signer, Signer)
+    get_user_model().objects.filter(username="owner").update(is_active=False)
+    response = Client().get(API, headers=bearer(token_signer.token()))
+    assert response.status_code == (401 if bundle == "on" else 200)

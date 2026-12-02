@@ -13,7 +13,7 @@
 
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Literal
 
@@ -1215,14 +1215,13 @@ def check_events(case: Case, seen: Seen, owner_pk: int | None) -> None:
         assert value not in stored, value
 
 
-@pytest.mark.parametrize(("ledger", "case"), ALL_CASES)
-def test_path(
-    ledger: str,
+def run_path(
     case: Case,
-    client: Client,
     token_signer: Signer,
     fake_auth_server: FakeTokenEndpoint,
     settings: Any,
+    *,
+    kit_auth: bool = False,
 ) -> None:
     from cryptography.fernet import Fernet
 
@@ -1244,6 +1243,9 @@ def test_path(
             seed_owner(user_created=True)
         web.force_login(owner)
         # 이미 있는 소유자로 첫 Bearer(`owner.seed`)가 사건 안에 끼지 않게 한다.
+    if kit_auth and case.actor == "seed:mcp":
+        # 켠 묶음의 첫 federated 훅은 요청 경로를 모른다 — `/mcp` 첫 요청도 `via=api`(결정 20).
+        case = replace(case, actor="seed:api")
     case.setup(ctx)
     with watch() as seen:
         response = case.send(ctx)
@@ -1253,6 +1255,40 @@ def test_path(
         assert response[0] in case.statuses, response
     owner_row = get_user_model().objects.filter(username=OWNER).first()
     check_events(case, seen, None if owner_row is None else owner_row.pk)
+
+
+@pytest.mark.parametrize(("ledger", "case"), ALL_CASES)
+def test_path(
+    ledger: str,
+    case: Case,
+    token_signer: Signer,
+    fake_auth_server: FakeTokenEndpoint,
+    settings: Any,
+) -> None:
+    run_path(case, token_signer, fake_auth_server, settings)
+
+
+# 켠 묶음(`KIT_AUTH_ENABLED`, #256)에서도 같은 감사 이벤트·행위자가 나와야 하는 줄: 관리자 API·MCP를
+# 거치는 쓰기(W1·W2·W3·W6)와 첫 Bearer 시드(W11). 같은 서비스 함수를 같은 행위자 문맥으로 부른다.
+ON_BUNDLE_LEDGERS = {"W1", "W2", "W3", "W6", "W11"}
+ON_BUNDLE_CASES = [
+    param
+    for param in ALL_CASES
+    if param.values[0] in ON_BUNDLE_LEDGERS
+    and getattr(param.values[1], "actor", None) in ("api", "mcp", "seed:api", "seed:mcp")
+]
+
+
+@pytest.mark.parametrize(("ledger", "case"), ON_BUNDLE_CASES)
+def test_path_on_bundle(
+    ledger: str,
+    case: Case,
+    kit_on: None,
+    token_signer: Signer,
+    fake_auth_server: FakeTokenEndpoint,
+    settings: Any,
+) -> None:
+    run_path(case, token_signer, fake_auth_server, settings, kit_auth=True)
 
 
 # --- 구조 ---
@@ -1295,8 +1331,9 @@ def test_subclass_overriding_entry_point_fails_at_import() -> None:
 
 
 @pytest.mark.parametrize("via", ["api", "mcp"])
-def test_first_bearer_owner_seed_actor_off(via: str, token_signer: Signer) -> None:
-    """2차(티켓 6)에서 on/off로 늘어난다 — 지금은 authkit 경로(off)만."""
+def test_first_bearer_owner_seed_actor(via: str, bundle: str, token_signer: Signer) -> None:
+    """끈 묶음은 요청 브리지가 시드한다(`via`=진입점). 켠 묶음은 키트 첫 federated 훅이 시드하므로
+    `/mcp`도 `via=api`다(결정 20) — 행위자·표시 이름은 같다."""
     api = Api(Client(), token_signer.token(scope="admin"))
     mcp = McpClient(Client(), token_signer.token(scope="admin editor"))
     with watch() as seen:
@@ -1305,7 +1342,8 @@ def test_first_bearer_owner_seed_actor_off(via: str, token_signer: Signer) -> No
         else:
             mcp.ok("whoami", {})
     owner = get_user_model().objects.get(username=OWNER)
-    assert {actor_of(e) for e in seen.news()} == {expected_actor(f"seed:{via}", owner.pk)}
+    expected_via = "api" if bundle == "on" else via
+    assert {actor_of(e) for e in seen.news()} == {expected_actor(f"seed:{expected_via}", owner.pk)}
 
 
 def test_seed_command_actor_is_cli() -> None:
