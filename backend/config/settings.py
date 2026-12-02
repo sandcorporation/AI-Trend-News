@@ -174,9 +174,6 @@ PURGE_LEDGER_REQUIRE_MOUNT = env("PURGE_LEDGER_REQUIRE_MOUNT", "1") != "0"
 # 스케줄러가 매시 `purge_personal_data`(보관 기간 지난 문의·제출 기록·접속기록 파기)를 돌릴지.
 # 기본 꺼짐 — 운영자가 `purge_personal_data --dry-run`으로 첫 대상 수를 보고 켠다.
 PERSONAL_DATA_PURGE_ENABLED = env("PERSONAL_DATA_PURGE_ENABLED", "0") == "1"
-# 문의 이름·연락처의 옛 평문 열을 새 행에도 같이 쓸지(#274, 평문 열은 후속에서 지운다). 봉인 이전을
-# 되돌릴 수 있게 기본 켜짐 — `kit_privacy keys`로 봉인을 확인한 뒤 0으로 끈다.
-INQUIRY_PLAINTEXT_MIRROR = env("INQUIRY_PLAINTEXT_MIRROR", "1") != "0"
 SANDCORP_KIT: dict[str, Any] = {
     "TENANCY": "single",
     "SLOTS": {

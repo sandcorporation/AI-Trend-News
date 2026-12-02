@@ -9,7 +9,6 @@ import importlib
 import io
 import secrets
 from datetime import UTC, datetime
-from typing import Any
 
 import pytest
 from django.apps import apps as django_apps
@@ -19,11 +18,12 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection, transaction
 from sandcorp_kit.core import crypto
+from sandcorp_kit.core.errors import KitConfigError
 
 from adapters.portfolio import FakeGateway, TransientError
 from inquiries.fields import Unreadable
 from inquiries.models import Inquiry
-from inquiries.sealing import seal_unsealed
+from inquiries.sealing import PlaintextNotSealed, clear_plaintext, seal_unsealed
 from services.inquiries import Submission, resend_pending, submit
 
 pytestmark = pytest.mark.django_db
@@ -65,21 +65,15 @@ def test_new_inquiry_is_sealed_in_the_database(fake_portfolio: FakeGateway) -> N
     assert row.name_enc == "봉인이름" and row.contact_enc == "sealed-contact@example.com"
 
 
-def test_plaintext_mirror_is_on_by_default_and_can_be_turned_off(
-    fake_portfolio: FakeGateway, settings: Any
-) -> None:
+def test_new_inquiry_leaves_the_plaintext_columns_empty(fake_portfolio: FakeGateway) -> None:
     row = pending_row(fake_portfolio)
-    assert row.name == "봉인이름" and row.contact == "sealed-contact@example.com"
 
-    settings.INQUIRY_PLAINTEXT_MIRROR = False
-    Inquiry.objects.all().delete()
-    row = pending_row(fake_portfolio)
     assert raw(row.pk, "name") == "" and raw(row.pk, "contact") == ""
     assert row.name_value == "봉인이름" and row.contact_value == "sealed-contact@example.com"
+    assert not hasattr(django_settings, "INQUIRY_PLAINTEXT_MIRROR")
 
 
-def test_delivery_uses_the_sealed_values(fake_portfolio: FakeGateway, settings: Any) -> None:
-    settings.INQUIRY_PLAINTEXT_MIRROR = False
+def test_delivery_uses_the_sealed_values(fake_portfolio: FakeGateway) -> None:
     pending_row(fake_portfolio)
     fake_portfolio.error = None
 
@@ -90,26 +84,18 @@ def test_delivery_uses_the_sealed_values(fake_portfolio: FakeGateway, settings: 
     ]
 
 
-def test_submit_never_loses_an_inquiry_when_the_key_is_missing(
+def test_submit_without_a_key_fails_and_never_stores_plaintext(
     fake_portfolio: FakeGateway, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """키 없이 뜬 서버(기동 검사는 gunicorn이 안 돌린다)에서도 문의는 평문 열에 남아 전달된다."""
+    """키 없이 뜬 서버(gunicorn은 기동 검사를 안 돌린다)도 평문 열에 대신 남기지 않는다(#276)."""
     monkeypatch.setenv("KIT_ENCRYPTION_KEYS", "")
-    fake_portfolio.error = TransientError("HTTP 503")
 
-    submit(FORM, "203.0.113.1", NOW)
+    with pytest.raises(KitConfigError):
+        submit(FORM, "203.0.113.1", NOW)
 
-    row = Inquiry.objects.get()
-    assert raw(row.pk, "name_enc") == "" and row.name == "봉인이름"
-    assert row.name_value == "봉인이름" and row.contact_value == "sealed-contact@example.com"
+    assert not Inquiry.objects.exists()
+    assert fake_portfolio.sent == []
     assert "봉인이름" not in caplog.text and "sealed-contact" not in caplog.text
-
-    # 키를 되돌리면 `seal_inquiries`가 옮긴다.
-    monkeypatch.undo()
-    out = io.StringIO()
-    call_command("seal_inquiries", stdout=out)
-    assert "옮김 1건" in out.getvalue()
-    assert raw(row.pk, "name_enc").startswith("enc1:ttest:")
 
 
 # --- 이전(마이그레이션 0003·seal_inquiries) -------------------------------------------------
@@ -210,10 +196,18 @@ def test_wrong_key_does_not_crash_reads_or_destroy_the_sealed_value(
     assert isinstance(old_keys.current, str)
     monkeypatch.setenv("KIT_ENCRYPTION_KEYS", f"other:{new_key()}")
 
-    # 읽기: 목록·단건이 죽지 않고, 풀지 못한 봉인 열은 빈 값이라 옛 평문 열이 대신 나온다.
+    # 읽기: 목록·단건이 죽지 않고, 풀지 못한 봉인 열은 빈 값이다(평문 대체 없음).
     loaded = Inquiry.objects.get(pk=row.pk)
     assert isinstance(loaded.name_enc, Unreadable)
-    assert loaded.name_value == "봉인이름" and loaded.contact_value == "sealed-contact@example.com"
+    assert loaded.name_value == "" and loaded.contact_value == ""
+
+    # 재전송: 빈 값으로 보내 영구실패로 굳히지 않고 대기로 남긴다. 키를 고치면 보낸다.
+    fake_portfolio.error = None
+    resend_pending(NOW)
+    assert fake_portfolio.sent == []
+    kept = Inquiry.objects.get(pk=row.pk)
+    assert kept.status == Inquiry.Status.PENDING and kept.attempts == 1  # 제출 때 한 번뿐
+
     assert list(Inquiry.objects.all())
     assert "키 ttest 를 모른다" in caplog.text  # 키 id만 — 값은 없다
     assert "봉인이름" not in caplog.text
@@ -226,6 +220,12 @@ def test_wrong_key_does_not_crash_reads_or_destroy_the_sealed_value(
     # 복구 키로 이전 키를 다시 적재하면 읽힌다.
     monkeypatch.setenv("KIT_RECOVERY_KEYS", f"ttest:{old_key_material()}")
     assert Inquiry.objects.get(pk=row.pk).name_enc == "봉인이름"
+
+    # 키를 고치면 같은 행이 그대로 나간다.
+    resend_pending(NOW)
+    assert [(p["name"], p["contact"]) for p in fake_portfolio.sent] == [
+        ("봉인이름", "sealed-contact@example.com")
+    ]
 
 
 def old_key_material() -> str:
@@ -270,4 +270,80 @@ def test_the_field_is_found_by_the_kit_key_tooling() -> None:
 
     labels = {column.label for column in keys.columns()}
     assert {"inquiries.Inquiry.name_enc", "inquiries.Inquiry.contact_enc"} <= labels
-    assert django_settings.INQUIRY_PLAINTEXT_MIRROR is True
+
+
+# --- 평문 비우기(마이그레이션 0004, #276) -------------------------------------------------
+
+
+def test_clear_plaintext_empties_only_sealed_rows_and_is_idempotent() -> None:
+    sealed = Inquiry.objects.create(
+        name="가", contact="a@example.com", name_enc="가", contact_enc="a@example.com", message="x"
+    )
+    already_empty = Inquiry.objects.create(name_enc="나", contact_enc="b@example.com", message="x")
+
+    assert clear_plaintext(Inquiry) == 1
+    assert clear_plaintext(Inquiry) == 0
+
+    for row in (sealed, already_empty):
+        assert raw(row.pk, "name") == "" and raw(row.pk, "contact") == ""
+    after = Inquiry.objects.get(pk=sealed.pk)
+    assert (after.name_value, after.contact_value) == ("가", "a@example.com")  # 봉인 값은 그대로
+
+
+def test_clear_plaintext_fails_and_clears_nothing_when_a_row_is_not_sealed() -> None:
+    sealed = Inquiry.objects.create(
+        name="가", contact="a@example.com", name_enc="가", contact_enc="a@example.com", message="x"
+    )
+    legacy = legacy_row()  # 평문만 있고 봉인 열이 비었다
+
+    with pytest.raises(PlaintextNotSealed) as caught:
+        clear_plaintext(Inquiry)
+
+    assert str(legacy.pk) in str(caught.value)
+    assert "old@example.com" not in str(caught.value)
+    assert raw(sealed.pk, "name") == "가" and raw(legacy.pk, "name") == "옛이름"
+
+    # 봉인하면 비울 수 있다.
+    seal_unsealed(Inquiry)
+    assert clear_plaintext(Inquiry) == 2
+    assert raw(legacy.pk, "name") == "" and Inquiry.objects.get(pk=legacy.pk).name_value == "옛이름"
+
+
+def test_clear_plaintext_fails_when_the_sealed_value_differs_from_the_plaintext() -> None:
+    row = Inquiry.objects.create(
+        name="가",
+        contact="a@example.com",
+        name_enc="가",
+        contact_enc="다른@example.com",
+        message="x",
+    )
+
+    with pytest.raises(PlaintextNotSealed):
+        clear_plaintext(Inquiry)
+
+    assert raw(row.pk, "contact") == "a@example.com" and raw(row.pk, "name") == "가"
+
+
+def test_clear_plaintext_fails_when_a_sealed_value_cannot_be_read(
+    fake_portfolio: FakeGateway, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    row = pending_row(fake_portfolio)
+    Inquiry.objects.filter(pk=row.pk).update(name="봉인이름", contact="sealed-contact@example.com")
+    monkeypatch.setenv("KIT_ENCRYPTION_KEYS", f"other:{new_key()}")  # 봉인 열이 풀리지 않는다
+
+    with pytest.raises(PlaintextNotSealed):
+        clear_plaintext(Inquiry)
+
+    assert raw(row.pk, "name") == "봉인이름"
+
+
+def test_migration_0004_runs_the_clear_function() -> None:
+    migration = importlib.import_module("inquiries.migrations.0004_clear_plaintext_name_contact")
+    Inquiry.objects.create(
+        name="가", contact="a@example.com", name_enc="가", contact_enc="a@example.com", message="x"
+    )
+
+    migration.clear(django_apps, None)
+
+    assert Inquiry.objects.get().name == ""
+    assert migration.Migration.operations[0].reverse_code is not None
