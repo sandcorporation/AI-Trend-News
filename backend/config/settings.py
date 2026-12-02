@@ -3,6 +3,7 @@
 import os
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from config import database, kit_switch
 
@@ -45,7 +46,8 @@ INSTALLED_APPS = [
     "sandcorp_kit.mcp",
     # 개인정보(#274): `privacy`는 보관 정책·접속기록·필드 암호화, `jobs`는 보관 정책 등록의
     # 전제(키트가 정책 등록을 거부), `storage`는 파기가 파일이 없어도 그 자리를 불러서다. 키트의
-    # 주기 작업기는 돌리지 않는다 — 스케줄러(`services/scheduler.py`)가 `purge_personal_data`를 부른다.
+    # 주기 작업기는 돌리지 않는다 — 스케줄러(`services/scheduler.py`)가 `purge_personal_data`를
+    # 부른다.
     "sandcorp_kit.jobs",
     "sandcorp_kit.storage",
     "sandcorp_kit.privacy",
@@ -175,7 +177,7 @@ PERSONAL_DATA_PURGE_ENABLED = env("PERSONAL_DATA_PURGE_ENABLED", "0") == "1"
 # 문의 이름·연락처의 옛 평문 열을 새 행에도 같이 쓸지(#274, 평문 열은 후속에서 지운다). 봉인 이전을
 # 되돌릴 수 있게 기본 켜짐 — `kit_privacy keys`로 봉인을 확인한 뒤 0으로 끈다.
 INQUIRY_PLAINTEXT_MIRROR = env("INQUIRY_PLAINTEXT_MIRROR", "1") != "0"
-SANDCORP_KIT = {
+SANDCORP_KIT: dict[str, Any] = {
     "TENANCY": "single",
     "SLOTS": {
         "privacy.ledger": {"adapter": "local", "account": "main"},

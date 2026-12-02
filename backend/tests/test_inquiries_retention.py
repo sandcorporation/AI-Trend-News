@@ -81,10 +81,9 @@ def test_submit_attempts_stay_inside_the_window_and_the_next_submit_purges_old_o
     ]
 
 
-def test_kit_privacy_is_not_installed_and_no_kit_retention_policy() -> None:
-    """도입은 #259 「결정 필요」 3을 정한 뒤의 별도 티켓이다."""
-    assert "sandcorp_kit.privacy" not in settings.INSTALLED_APPS
-    assert "PRIVACY" not in settings.SANDCORP_KIT
+def test_kit_privacy_is_installed() -> None:
+    """#274: 개인정보 모듈을 도입했다(보관 정책은 `tests/test_personal_data_retention.py`)."""
+    assert "sandcorp_kit.privacy" in settings.INSTALLED_APPS
 
 
 @pytest.mark.parametrize(
