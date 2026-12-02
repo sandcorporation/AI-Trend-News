@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import User
-from django.db import IntegrityError, transaction
+from django.db import transaction
 from django.utils import timezone
 from sandcorp_kit.auth.models import FederatedSubject
 from sandcorp_kit.core.context import default_tenant
@@ -40,7 +40,7 @@ def ensure_owner_membership(user: User) -> tuple[Membership, bool, bool]:
     """기본 테넌트의 활성 멤버십과 owner 역할 배정을 보장한다.
 
     반환: (멤버십, 멤버십을 새로 만들었나, 역할 배정을 새로 만들었나). 이미 있고 활성이 아닌
-    멤버십은 되살리지 않고 로그만 남긴다.
+    멤버십은 되살리지도, 역할을 새로 주지도 않고 로그만 남긴다(배정이 이미 있으면 그대로).
     """
     tenant = default_tenant()
     sync_roles()  # 전역 owner 역할을 먼저 보장 — post_migrate 수신기 순서에 기대지 않는다.
@@ -49,8 +49,11 @@ def ensure_owner_membership(user: User) -> tuple[Membership, bool, bool]:
     )
     if not membership_created and membership.status != Membership.Status.ACTIVE:
         logger.warning(
-            "kit owner membership %s is %s; not reactivating", membership.pk, membership.status
+            "kit owner membership %s is %s; not reactivating or assigning",
+            membership.pk,
+            membership.status,
         )
+        return membership, False, False
     owner_role = Role.objects.get(tenant__isnull=True, key=OWNER)
     _, assignment_created = RoleAssignment.objects.get_or_create(
         membership=membership, role=owner_role
@@ -76,17 +79,16 @@ def seed_owner(*, user_created: bool = False) -> SeedResult:
 
 
 def _ensure_federated_subject(user: User, *, iss: str, sub: str) -> bool:
-    """`(iss, sub)` 행을 보장한다. 조회 키는 둘뿐이다 — 다른 사용자에 묶여 있으면 만들지 않는다."""
-    existing = FederatedSubject.objects.filter(iss=iss, sub=sub).first()
-    if existing is not None:
-        if existing.user_id != user.pk:
-            logger.warning(
-                "kit federated subject %s is bound to another user; not rebinding", existing.pk
-            )
-        return False
-    try:
-        with transaction.atomic():
-            FederatedSubject.objects.create(iss=iss, sub=sub, user=user, created_at=timezone.now())
-    except IntegrityError:  # 동시에 다른 경로가 먼저 만들었다
-        return False
-    return True
+    """`(iss, sub)` 행을 보장한다. 조회 키는 둘뿐이다 — 다른 사용자에 묶여 있으면 만들지 않는다.
+
+    동시에 다른 경로가 먼저 만든 경우는 `get_or_create`가 그 행을 다시 읽어 처리한다. 그 밖의
+    DB 오류는 숨기지 않고 올린다.
+    """
+    subject, created = FederatedSubject.objects.get_or_create(
+        iss=iss, sub=sub, defaults={"user": user, "created_at": timezone.now()}
+    )
+    if not created and subject.user_id != user.pk:
+        logger.warning(
+            "kit federated subject %s is bound to another user; not rebinding", subject.pk
+        )
+    return created

@@ -7,14 +7,17 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
+from django.db import IntegrityError, connection
 from django.db.models.signals import post_migrate
 from django.test import Client
 from django.utils import timezone
 from sandcorp_authkit.testing import FakeTokenEndpoint
 from sandcorp_kit.auth.models import FederatedSubject
-from sandcorp_kit.core.models import Membership
+from sandcorp_kit.core.context import default_tenant
+from sandcorp_kit.core.models import Membership, Tenant
 from sandcorp_kit.perm.models import Role, RoleAssignment
 
+from core import kit_seed
 from core.kit_seed import SeedResult, ensure_owner_membership, seed_owner
 from tests.test_admin_login import start_login
 
@@ -47,16 +50,23 @@ def test_seed_is_idempotent() -> None:
     assert counts() == after_first == (1, 1, 1)
 
 
-@pytest.mark.django_db
-def test_seed_on_fresh_db_creates_role_before_assignment() -> None:
-    # 새 DB: migrate 직후 전역 owner 역할이 있고, 사용자가 없으면 시드는 no-op이다.
-    Role.objects.filter(tenant__isnull=True).delete()
-    for label in ("kit_perm", "core"):  # INSTALLED_APPS 순서 — migrate가 앱마다 이 순서로 보낸다
+def send_post_migrate(*labels: str) -> None:
+    for label in labels:
         config = apps.get_app_config(label)
         post_migrate.send(sender=config, app_config=config, using="default")
+
+
+@pytest.mark.django_db
+def test_seed_on_fresh_db_creates_role_before_assignment() -> None:
+    # 새 DB(사용자 없음): 전역 owner 역할만 있고 시드는 no-op — 기본 테넌트도 안 만든다.
+    Role.objects.filter(tenant__isnull=True).delete()
+    Tenant.objects.all().delete()
+    send_post_migrate("kit_perm", "core")  # INSTALLED_APPS 순서 그대로
     assert Role.objects.filter(tenant__isnull=True, key="owner").exists()
     assert counts() == (0, 0, 0)
+    assert not Tenant.objects.exists()
     assert seed_owner(user_created=True) == SeedResult(user=True)
+    assert not Tenant.objects.exists()
 
     # 사용자는 있는데 역할 행이 아직 없으면 배정 전에 역할을 만든다.
     user = make_owner()
@@ -64,6 +74,19 @@ def test_seed_on_fresh_db_creates_role_before_assignment() -> None:
     membership, membership_created, role_created = ensure_owner_membership(user)
 
     assert membership_created and role_created
+    assert membership.status == Membership.Status.ACTIVE
+    assert RoleAssignment.objects.get(membership=membership).role.key == "owner"
+
+
+@pytest.mark.django_db
+def test_core_post_migrate_receiver_seeds_existing_owner() -> None:
+    user = make_owner()
+    assert counts() == (0, 0, 0)
+
+    send_post_migrate("core")  # kit_perm 수신기 없이 core 수신기만 — 빠지면 아무것도 안 생긴다
+
+    assert FederatedSubject.objects.get(iss=settings.AUTH_ISSUER, sub=SUB).user_id == user.pk
+    membership = Membership.objects.get(user=user)
     assert membership.status == Membership.Status.ACTIVE
     assert RoleAssignment.objects.get(membership=membership).role.key == "owner"
 
@@ -108,6 +131,64 @@ def test_disabled_membership_is_not_reactivated() -> None:
     seed_owner()
 
     assert Membership.objects.get(user=user).status == Membership.Status.DISABLED
+
+
+@pytest.mark.django_db
+def test_disabled_membership_without_assignment_gets_no_role() -> None:
+    user = make_owner()
+    membership = Membership.objects.create(
+        tenant=default_tenant(), user=user, status=Membership.Status.DISABLED
+    )
+
+    assert ensure_owner_membership(user) == (membership, False, False)
+    seed_owner()
+
+    assert Membership.objects.get(user=user).status == Membership.Status.DISABLED
+    assert not RoleAssignment.objects.filter(membership=membership).exists()
+
+
+@pytest.mark.django_db
+def test_unrelated_integrity_error_is_not_swallowed(monkeypatch: pytest.MonkeyPatch) -> None:
+    make_owner()
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise IntegrityError("not the unique key")
+
+    monkeypatch.setattr(FederatedSubject.objects, "get_or_create", boom)
+
+    with pytest.raises(IntegrityError):
+        seed_owner()
+    assert counts() == (0, 0, 0)
+
+
+@pytest.mark.django_db
+def test_login_succeeds_and_logs_when_seed_fails(
+    client: Client,
+    fake_auth_server: FakeTokenEndpoint,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def broken(*args: Any, **kwargs: Any) -> bool:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1 FROM kit_seed_no_such_table")
+        return True
+
+    monkeypatch.setattr(kit_seed, "_ensure_federated_subject", broken)
+    callback = fake_auth_server.approve(start_login(client), sub=SUB)
+
+    with caplog.at_level("ERROR", logger="core.auth_adapter"):
+        response = client.get("/auth/callback", callback)
+
+    assert response.status_code == 302
+    owner = get_user_model().objects.get(username=SUB)
+    assert owner.is_staff and owner.is_superuser
+    assert client.session["_auth_user_id"] == str(owner.pk)
+    assert counts() == (0, 0, 0)
+    assert any("seed_kit_owner" in r.getMessage() for r in caplog.records)
+
+    monkeypatch.undo()
+    call_command("seed_kit_owner")  # 복구 길
+    assert counts() == (1, 1, 1)
 
 
 @pytest.mark.django_db
