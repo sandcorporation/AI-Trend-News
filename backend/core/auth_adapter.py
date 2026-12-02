@@ -40,6 +40,7 @@ from sandcorp_authkit.login import (
 from sandcorp_authkit.tokens import AccessToken, JwksCache, http_jwks_fetcher, owner_only
 
 from adapters.clock import get_clock
+from core.kit_seed import seed_owner
 
 __all__ = [
     "SCOPES",
@@ -184,5 +185,6 @@ def login_callback(request: HttpRequest) -> HttpResponse:
     if created or not (owner.is_staff and owner.is_superuser):
         owner.is_active = owner.is_staff = owner.is_superuser = True
         owner.save()
+    seed_owner(user_created=created)  # 키트 신원·멤버십(멱등). 비활성 거절은 위에서 이미 끝났다.
     login(request, owner, backend="django.contrib.auth.backends.ModelBackend")
     return HttpResponseRedirect(_safe_next(request, result.extra.get("next")))
