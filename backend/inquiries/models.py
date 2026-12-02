@@ -8,9 +8,9 @@ class Inquiry(models.Model):
 
     개인정보라 로그에 내용·연락처를 남기지 않는다.
 
-    이름·연락처는 봉인 열(`name_enc`·`contact_enc`, 키트 필드 암호화)에 둔다(#274). 옛 평문 열
-    `name`·`contact`는 되돌릴 수 있게 남겨 두었고(설정 `INQUIRY_PLAINTEXT_MIRROR`) 후속에서 지운다 —
-    읽을 때는 `name_value`·`contact_value`(봉인 우선, 비면 평문)를 쓴다.
+    이름·연락처는 봉인 열(`name_enc`·`contact_enc`, 키트 필드 암호화)에만 둔다(#274·#276). 옛 평문
+    열 `name`·`contact`는 비어 있고 쓰지 않는다 — 배포 중 옛 코드가 도는 동안 열을 남겨 둔 것이라
+    열 삭제는 다음 배포(#276 2판)다. 읽을 때는 `name_value`·`contact_value`를 쓴다.
     """
 
     class Kind(models.TextChoices):
@@ -49,12 +49,12 @@ class Inquiry(models.Model):
 
     @property
     def name_value(self) -> str:
-        """이름. 봉인 열이 비었거나 풀 수 없으면(옛 행·키 문제) 옛 평문 열."""
-        return self.name_enc or self.name
+        """이름(봉인 열). 풀 수 없으면(키 문제) 빈 값."""
+        return str(self.name_enc)
 
     @property
     def contact_value(self) -> str:
-        return self.contact_enc or self.contact
+        return str(self.contact_enc)
 
 
 class SubmitAttempt(models.Model):
