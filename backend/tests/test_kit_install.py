@@ -112,9 +112,10 @@ def test_kit_0_4_0_checks_do_not_grow() -> None:
     """`check`·`check --deploy`에 키트 경고·오류가 늘지 않는다(#259 선행 — 키트 0.4.0 올리기):
     `kit_auth.E005`(ON_BEARER_REJECTED)·`kit_core.W181`(읽지 않는 옛 설정 키)가 이 앱에선 나지
     않고 `kit_auth.W001`은 `check --deploy`에서만 난다(SESSION_COOKIE_SECURE를 켜 둔 운영은 안 남).
-    키트 암호화 키·`kit_notify` 웹훅은 쓰지 않으므로 `[privacy]` extras·키가 없어도 점검이 막지 않는다."""
-    ids = {m.id for m in run_checks()}
-    deploy_ids = {m.id for m in run_checks(include_deployment_checks=True)}
+    키트 암호화 키·`kit_notify` 웹훅은 쓰지 않으므로 `[privacy]` extras·키가 없어도
+    점검이 막지 않는다."""
+    ids = {m.id for m in run_checks() if m.id}
+    deploy_ids = {m.id for m in run_checks(include_deployment_checks=True) if m.id}
 
     assert [i for i in ids if i.startswith("kit_")] == ["kit_auth.W005"]
     # W005는 유예 목록 몫(settings) — 점검 결과엔 남는다. 그 밖의 키트 오류·경고는 없다.

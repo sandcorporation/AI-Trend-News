@@ -9,7 +9,7 @@
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from adapters.portfolio import (
     SITE,
@@ -21,11 +21,17 @@ from adapters.portfolio import (
 )
 from core.korean import josa
 from inquiries.models import Inquiry, SubmitAttempt
+from inquiries.retention import (
+    SUBMIT_ATTEMPT_LIMIT,
+    SUBMIT_ATTEMPT_WINDOW,
+    purge_stale_attempts,
+    recent_attempts,
+)
 
 logger = logging.getLogger("inquiries")
 
-RATE_WINDOW = timedelta(minutes=15)
-RATE_LIMIT = 5
+RATE_WINDOW = SUBMIT_ATTEMPT_WINDOW
+RATE_LIMIT = SUBMIT_ATTEMPT_LIMIT
 LIMITS = {"name": 50, "company": 100, "contact": 200, "message": 5000}
 CONTACT_FORMAT_ERROR = "이메일이나 전화번호를 적어 주세요."
 PHONE_MIN_DIGITS = 9
@@ -76,9 +82,8 @@ def _validate(s: Submission) -> dict[str, str]:
 
 
 def _check_rate(ip: str, now: datetime) -> None:
-    SubmitAttempt.objects.filter(at__lt=now - RATE_WINDOW).delete()
-    recent = SubmitAttempt.objects.filter(ip=ip, at__gte=now - RATE_WINDOW).count()
-    if recent >= RATE_LIMIT:
+    purge_stale_attempts(now)
+    if recent_attempts(ip, now) >= RATE_LIMIT:
         raise RateLimited
 
 
