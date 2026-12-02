@@ -9,8 +9,8 @@ class Inquiry(models.Model):
     개인정보라 로그에 내용·연락처를 남기지 않는다.
 
     이름·연락처는 봉인 열(`name_enc`·`contact_enc`, 키트 필드 암호화)에만 둔다(#274·#276). 옛 평문
-    열 `name`·`contact`는 비어 있고 쓰지 않는다 — 배포 중 옛 코드가 도는 동안 열을 남겨 둔 것이라
-    열 삭제는 다음 배포(#276 2판)다. 읽을 때는 `name_value`·`contact_value`를 쓴다.
+    열 `name`·`contact`는 마이그레이션 0005가 상태에서 걷었다(DB 열은 `DEFAULT ''`로 남고 2b가
+    지운다). 읽을 때는 `name_value`·`contact_value`를 쓴다.
     """
 
     class Kind(models.TextChoices):
@@ -22,9 +22,7 @@ class Inquiry(models.Model):
         SENT = "sent", "보냄"
         FAILED = "failed", "영구실패"
 
-    name = models.CharField("이름", max_length=50)
     company = models.CharField("회사", max_length=100, blank=True)
-    contact = models.CharField("연락처", max_length=200)
     message = models.TextField("내용", max_length=5000)
     name_enc = TolerantEncryptedField(
         "이름(봉인)", blank=True, default="", db_default="", editable=False
