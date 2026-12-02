@@ -7,11 +7,11 @@ import pytest
 from django.core.management import call_command
 from django.utils import timezone
 from sandcorp_authkit.testing import FixedClock
+from sandcorp_kit.mcp.registry import TOOLS
 
 from adapters.discord import DiscordNotifier, FakeNotifier, set_notifier
 from collection.models import Source
 from editor.models import Alert, EditorRun
-from mcpserver import tools
 from services.editor_runs import finish_run, start_run
 
 PROMPT = Path(__file__).resolve().parents[2] / "automation" / "editor.md"
@@ -143,12 +143,12 @@ def test_real_discord_adapter_never_raises_and_skips_without_url() -> None:
 def test_prompt_and_editor_tools_agree() -> None:
     text = PROMPT.read_text(encoding="utf-8")
     mentioned = set(re.findall(r"`([a-z_]+)\(\)`", text))
-    registered = set(tools.TOOLS)
-    editor_tools = {name for name, t in tools.TOOLS.items() if t.scope == "editor"}
+    registered = set(TOOLS)
+    editor_tools = {name for name, t in TOOLS.items() if t.scope == "news.editor"}
 
     assert mentioned <= registered, f"등록부에 없는 도구: {mentioned - registered}"
     assert editor_tools <= mentioned, f"프롬프트에 빠진 편집자 도구: {editor_tools - mentioned}"
-    admin_tools = {name for name, t in tools.TOOLS.items() if t.scope == "admin"}
+    admin_tools = {name for name, t in TOOLS.items() if t.scope == "news.admin"}
     assert not (admin_tools & mentioned)
 
 

@@ -8,9 +8,9 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import Client
 from django.urls import reverse
+from sandcorp_kit.mcp.registry import TOOLS
 
 from articles.models import Article, Category, Commentary, Prediction, Tag
-from mcpserver.tools import TOOLS
 from services import articles as svc
 from services.articles import Actor
 from tests.test_admin_action_permissions import make_target
@@ -215,6 +215,6 @@ def test_admin_rejects_long_tag_name(admin_client: Client) -> None:
 
 
 def test_update_category_description_matches_behavior() -> None:
-    description = str(TOOLS["update_category"].definition()["description"])
+    description = str(TOOLS["update_category"].describe()["description"])
 
     assert "new_slug" in description and "바뀌지 않는다" not in description

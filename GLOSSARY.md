@@ -111,3 +111,19 @@ _Avoid_: 예언, 예보
 **지켜볼 신호(Watchpoint)**:
 분석의 한 부분. 낙관·회의 중 어느 전망이 맞는지 가를 관찰 가능한 지표나 일정을 한 문장(160자 이내)으로, 분석당 0~3개 쓴다. 예측 문장과 달리 채점하지 않는다.
 _Avoid_: 관전 포인트, 체크포인트
+
+**감사 이벤트(Audit event)**:
+소유자가 일으킨 쓰기·권한 변경과 MCP 도구 호출이 sandcorp-kit 감사 표(`AuditEvent`)에 남기는 한 줄. 이름은 `news.<자원>.<동작>`(MCP 호출은 `mcp.tool.called`)이고 값 없이 바뀐 필드 이름과 건수만 담는다. 편집자 쓰기는 자기 표(`EditorCall`)가 기록이라 앱 이벤트를 따로 남기지 않는다.
+_Avoid_: 로그, 변경 이력, LogEntry
+
+**주체(Principal)**:
+키트가 요청마다 붙이는 「누가 하는 일인가」 — 종류·경로(`via`: web·api·mcp·cli)·토큰 `sub`·실효 스코프(`news.admin` 등)를 가진다. 감사 행위자와 MCP 도구 가시성을 정하지만 서비스의 `Actor`(편집자/대표)는 정하지 않는다 — `Actor`는 진입점이 고정한다.
+_Avoid_: 사용자, 계정
+
+**요청 브리지(Request bridge)**:
+sandcorp-auth 토큰을 authkit이 검증한 뒤 키트 `Principal`로 잇는 앱 코드(`core/kit_bridge.py`). 소유자 `User`·키트 신원·멤버십을 처음 요청에서 시드하고, 평면 스코프를 키트 스코프로 옮긴다.
+_Avoid_: 미들웨어, 인증 래퍼
+
+**쓰기 경로 목록(Write-path ledger)**:
+소유자가 데이터를 바꿀 수 있는 모든 입구(서비스·admin 저장·일괄 액션·로그인 콜백·관리 명령)에 W1~W17 번호를 붙인 표(`docs/ops/audit.md`, 정본 시험 `tests/test_kit_audit_paths.py`). 새 쓰기 입구를 더하면 표와 시험 사례를 같은 변경에서 더한다.
+_Avoid_: 감사 대상 목록

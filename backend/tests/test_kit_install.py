@@ -64,3 +64,25 @@ def test_only_w005_is_silenced() -> None:
 def test_session_cookie_secure_follows_debug() -> None:
     secure = settings.SESSION_COOKIE_SECURE
     assert secure is (not settings.DEBUG)
+
+
+@pytest.mark.django_db
+def test_kit_0_2_0_database_check_and_exact_identifiers() -> None:
+    """키트 0.2.0(#255): MySQL 하한 검사(`kit_core.E161`)가 시험 DB에서 통과하고, `kit_auth.0006`이
+    외부 식별자를 대소문자까지 구분하게 바꿨다 — `iss`·`sub`가 대소문자만 다른 행이 따로 선다."""
+    from django.contrib.auth import get_user_model
+    from django.db.migrations.recorder import MigrationRecorder
+    from django.utils import timezone
+    from sandcorp_kit.auth.models import FederatedSubject
+
+    call_command("check", "--database", "default", fail_level="WARNING")
+    assert MigrationRecorder.Migration.objects.filter(
+        app="kit_auth", name="0006_exact_identifiers"
+    ).exists()
+
+    user = get_user_model().objects.create_user("exact-user")
+    now = timezone.now()
+    FederatedSubject.objects.create(iss="https://a.example", sub="Owner", user=user, created_at=now)
+    FederatedSubject.objects.create(iss="https://a.example", sub="owner", user=user, created_at=now)
+    assert FederatedSubject.objects.filter(iss="https://a.example", sub="OWNER").count() == 0
+    assert FederatedSubject.objects.filter(iss="https://a.example", sub="Owner").count() == 1
