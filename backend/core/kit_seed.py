@@ -20,6 +20,7 @@ from django.db import transaction
 from django.utils import timezone
 from sandcorp_kit.audit.context import audit_context, current_audit_context
 from sandcorp_kit.auth.models import FederatedSubject
+from sandcorp_kit.auth.tokens import AccessToken
 from sandcorp_kit.core.context import current_tenant, default_tenant, with_default_tenant
 from sandcorp_kit.core.models import Membership
 from sandcorp_kit.core.principal import Principal, Via
@@ -188,3 +189,44 @@ def _ensure_federated_subject(user: User, *, iss: str, sub: str) -> bool:
             "kit federated subject %s is bound to another user; not rebinding", subject.pk
         )
     return created
+
+
+def first_federated_user(access: AccessToken) -> User | None:
+    """키트 `AUTH["ON_FIRST_FEDERATED_LOGIN"]` 훅(#256, 켠 묶음). `FederatedSubject` 행이
+    없는 첫 토큰.
+
+    소유자 토큰(`sub == AUTH_OWNER_SUB`, 발급자 `AUTH_ISSUER`)만 사용자를 내고 그 밖은 `None`(키트가
+    `unmapped_subject`로 거절). 사용자·owner 멤버십·`owner.seed` 감사까지 하고 `FederatedSubject`는
+    만들지 않는다 — 훅이 돌려준 직후 키트가 만든다. 같은 소유자의 첫 요청 둘이 동시에
+    와도 훅은 멱등이다.
+
+    키트는 `BearerMiddleware` 안에서 훅을 부르는데 그때는 `TenantMiddleware`가 아직 안 돌았고
+    요청 주체가 없다 — 그래서 토큰 주체를 행위자로 하는 `seeding_as`로 감싼다. 훅은 요청을 받지
+    않으므로 `via`는 `api`로 고정이다(`/mcp` 첫 요청도 `api`; 키트도 토큰 주체를 `api`로 만든다).
+    staff 플래그는 켜지 않는다(로그인 콜백 몫).
+    """
+    if not settings.AUTH_OWNER_SUB or access.sub != settings.AUTH_OWNER_SUB:
+        return None
+    if access.issuer.iss != settings.AUTH_ISSUER:
+        return None
+    with (
+        seeding_as(sub=access.sub, client_id=access.client_id, via="api"),
+        transaction.atomic(),
+    ):
+        user, user_created = owner_user()
+        membership, membership_created, role_created = ensure_owner_membership(user)
+        # `FederatedSubject` 행이 없다는 것이 이 훅이 불린 이유이므로 `federated=true`다.
+        # 같은 주체의
+        # 동시 첫 요청이 먼저 행을 만들었다면 사실과 다를 수 있다(키트 문서·#256 — 받아들인다).
+        audit_write(
+            "owner.seed",
+            "user",
+            user.pk,
+            meta={
+                "user": user_created,
+                "federated": True,
+                "membership": membership_created,
+                "role": role_created,
+            },
+        )
+    return user
