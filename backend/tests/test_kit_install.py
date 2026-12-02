@@ -1,4 +1,4 @@
-"""sandcorp-kit 설치(#251): 앱·마이그레이션·시스템 점검. 동작 변화는 없다(미들웨어 없음)."""
+"""sandcorp-kit 설치(#251): 앱·마이그레이션·시스템 점검. 감사·테넌트 미들웨어만 붙는다(#253)."""
 
 import pytest
 from django.apps import apps
@@ -27,7 +27,11 @@ def test_kit_apps_installed_and_migrate() -> None:
         settings.INSTALLED_APPS.index(name) for name in names
     )
     assert "mcpserver" in settings.INSTALLED_APPS
-    assert not [m for m in settings.MIDDLEWARE if "sandcorp_kit" in m]
+    # 1차에는 감사·테넌트만 — 스코프·Bearer·자격 경계 미들웨어는 토큰 검증을 옮기는 2차 몫이다.
+    assert [m for m in settings.MIDDLEWARE if "sandcorp_kit" in m] == [
+        "sandcorp_kit.audit.middleware.AuditMiddleware",
+        "sandcorp_kit.core.middleware.TenantMiddleware",
+    ]
 
 
 @pytest.mark.django_db

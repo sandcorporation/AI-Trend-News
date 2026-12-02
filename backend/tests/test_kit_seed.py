@@ -205,3 +205,25 @@ def test_login_callback_seeds_membership(
     membership = Membership.objects.get(user=owner)
     assert membership.status == Membership.Status.ACTIVE
     assert RoleAssignment.objects.get(membership=membership).role.key == "owner"
+
+
+@pytest.mark.django_db
+def test_login_promotion_is_rolled_back_when_its_audit_fails(
+    client: Client, fake_auth_server: FakeTokenEndpoint, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """승격과 `owner.promote` 감사는 한 트랜잭션 — 감사가 실패하면 승격도 되돌아간다."""
+    from core import auth_adapter
+
+    owner = make_owner()  # 활성이지만 staff·superuser는 아니다
+    callback = fake_auth_server.approve(start_login(client), sub=SUB)
+
+    def failing(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("감사 실패")
+
+    monkeypatch.setattr(auth_adapter, "audit_write", failing)
+    with pytest.raises(RuntimeError):
+        client.get("/auth/callback", callback)
+
+    owner.refresh_from_db()
+    assert not owner.is_staff and not owner.is_superuser
+    assert "_auth_user_id" not in client.session

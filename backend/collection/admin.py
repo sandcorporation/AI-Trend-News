@@ -6,10 +6,13 @@ from django.http import HttpRequest
 from django.utils import timezone
 
 from collection.models import FilterCall, Item, Source
+from core.admin_audit import AuditedModelAdmin
+from services import collection as collection_svc
+from services import sources as sources_svc
 
 
 @admin.register(Source)
-class SourceAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class SourceAdmin(AuditedModelAdmin):
     list_display = (
         "name",
         "kind",
@@ -48,12 +51,15 @@ class SourceAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 �
 
     @admin.action(description="선택한 소스 끄기", permissions=["change"])
     def disable_sources(self, request: HttpRequest, queryset: QuerySet[Source]) -> None:
-        n = queryset.update(enabled=False)
+        n = 0
+        for source_id in list(queryset.filter(enabled=True).values_list("pk", flat=True)):
+            sources_svc.set_source_enabled(source_id, False)
+            n += 1
         self.message_user(request, f"소스 {n}건을 껐습니다.", messages.SUCCESS)
 
 
 @admin.register(Item)
-class ItemAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class ItemAdmin(AuditedModelAdmin):
     list_display = (
         "title",
         "source",
@@ -75,8 +81,9 @@ class ItemAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제
 
     @admin.action(description="되살리기(걸러냄 → 미처리)", permissions=["revive"])
     def revive_filtered(self, request: HttpRequest, queryset: QuerySet[Item]) -> None:
-        n = queryset.filter(status=Item.Status.FILTERED).update(
-            status=Item.Status.PENDING, filter_reason=""
+        filtered = queryset.filter(status=Item.Status.FILTERED)
+        n = sum(
+            collection_svc.revive_item(pk) for pk in list(filtered.values_list("pk", flat=True))
         )
         self.message_user(request, f"{n}건을 되살렸습니다.", messages.SUCCESS)
 
@@ -94,7 +101,7 @@ class ItemAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제
 
 
 @admin.register(FilterCall)
-class FilterCallAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class FilterCallAdmin(AuditedModelAdmin):
     """수집 AI 판별(#160) 호출 기록. 비용은 편집 월 예산 합계에 들어간다."""
 
     list_display = (

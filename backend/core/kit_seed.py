@@ -9,6 +9,8 @@
 """
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -16,12 +18,16 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import User
 from django.db import transaction
 from django.utils import timezone
+from sandcorp_kit.audit.context import audit_context, current_audit_context
 from sandcorp_kit.auth.models import FederatedSubject
-from sandcorp_kit.core.context import default_tenant
+from sandcorp_kit.core.context import current_tenant, default_tenant, with_default_tenant
 from sandcorp_kit.core.models import Membership
+from sandcorp_kit.core.principal import Principal, Via
 from sandcorp_kit.perm.conf import OWNER
 from sandcorp_kit.perm.models import Role, RoleAssignment
 from sandcorp_kit.perm.sync import sync_roles
+
+from services.audit import audit_write
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +42,49 @@ class SeedResult:
     role: bool = False
 
 
+@contextmanager
+def seeding_as(*, sub: str, client_id: str, via: Via) -> Iterator[None]:
+    """주체를 붙이기 전에 일어나는 시드·승격의 감사 행위자를 토큰 주체로 정하는 유일한 문맥.
+
+    기본 테넌트 문맥 + 토큰 주체 `audit_context`(`display=sub` — 소유자 `User.username`이 토큰
+    `sub`라 같은 사람이다). 바깥 감사 문맥의 `request_id`·`ip`를 물려받아 같은 요청의 다른
+    이벤트와 묶이고, 블록이 끝나면 바깥 문맥으로 돌아온다. 로그인 콜백(`via="web"`)과 요청
+    브리지(`via="api"|"mcp"`)는 세션·요청 주체가 아직 없으므로 이것 없이는 행위자가
+    `anonymous`가 된다.
+    """
+    outer = current_audit_context()
+    principal = Principal(
+        iss=settings.AUTH_ISSUER,
+        sub=sub,
+        kind="user",
+        via=via,
+        client_id=client_id,
+        display=sub,
+    )
+    with (
+        with_default_tenant(),
+        audit_context(
+            principal,
+            request_id="" if outer is None else outer.request_id,
+            ip="" if outer is None else outer.ip,
+        ),
+    ):
+        yield
+
+
+def owner_user() -> tuple[User, bool]:
+    """소유자 `User(username=AUTH_OWNER_SUB)`를 돌려준다(없으면 만든다). 반환: (사용자, 만들었나).
+
+    로그인 한 번 없이 유효 토큰이 먼저 온 새 DB용. 비밀번호는 쓸 수 없게 하고 staff·superuser
+    플래그는 켜지 않는다 — 켜는 것은 `login_callback`의 몫이다.
+    """
+    user, created = get_user_model().objects.get_or_create(username=settings.AUTH_OWNER_SUB)
+    if created:
+        user.set_unusable_password()
+        user.save(update_fields=["password"])
+    return user, created
+
+
 def ensure_owner_membership(user: User) -> tuple[Membership, bool, bool]:
     """기본 테넌트의 활성 멤버십과 owner 역할 배정을 보장한다.
 
@@ -43,7 +92,8 @@ def ensure_owner_membership(user: User) -> tuple[Membership, bool, bool]:
     멤버십은 되살리지도, 역할을 새로 주지도 않고 로그만 남긴다(배정이 이미 있으면 그대로).
     """
     tenant = default_tenant()
-    sync_roles()  # 전역 owner 역할을 먼저 보장 — post_migrate 수신기 순서에 기대지 않는다.
+    if not Role.objects.filter(tenant__isnull=True, key=OWNER).exists():
+        sync_roles()  # 전역 owner 역할을 먼저 보장 — post_migrate 수신기 순서에 기대지 않는다.
     membership, membership_created = Membership.objects.get_or_create(
         tenant=tenant, user=user, defaults={"status": Membership.Status.ACTIVE}
     )
@@ -61,6 +111,31 @@ def ensure_owner_membership(user: User) -> tuple[Membership, bool, bool]:
     return membership, membership_created, assignment_created
 
 
+def seeded_membership(user: User) -> Membership | None:
+    """읽기만 하는 빠른 길: 이미 시드된 소유자의 멤버십. 시드가 더 할 일이 있으면 None.
+
+    `FederatedSubject`가 있고, 멤버십이 있고, (활성이면) owner 역할 배정까지 있으면 `seed_owner`가
+    새로 만들 것이 없다 — 요청마다 시드(`sync_roles`의 UPDATE·행 잠금)를 돌리지 않으려고 쓴다.
+    비활성 멤버십은 시드가 되살리지도 배정하지도 않으므로 있는 그대로 돌려준다.
+    """
+    membership = Membership.objects.filter(tenant=current_tenant(), user=user).first()
+    if membership is None:
+        return None
+    bound = FederatedSubject.objects.filter(
+        iss=settings.AUTH_ISSUER, sub=settings.AUTH_OWNER_SUB, user=user
+    ).exists()
+    if not bound:
+        return None
+    if (
+        membership.status == Membership.Status.ACTIVE
+        and not RoleAssignment.objects.filter(
+            membership=membership, role__tenant__isnull=True, role__key=OWNER
+        ).exists()
+    ):
+        return None
+    return membership
+
+
 def seed_owner(*, user_created: bool = False) -> SeedResult:
     """소유자 사용자가 있으면 `(iss, sub)` 신원과 owner 멤버십을 보장한다. 없으면 no-op."""
     sub = settings.AUTH_OWNER_SUB
@@ -73,9 +148,27 @@ def seed_owner(*, user_created: bool = False) -> SeedResult:
     with transaction.atomic():
         federated = _ensure_federated_subject(user, iss=settings.AUTH_ISSUER, sub=sub)
         _, membership_created, role_created = ensure_owner_membership(user)
-    return SeedResult(
-        user=user_created, federated=federated, membership=membership_created, role=role_created
-    )
+        result = SeedResult(
+            user=user_created,
+            federated=federated,
+            membership=membership_created,
+            role=role_created,
+        )
+        if federated or membership_created or role_created or user_created:
+            # 새 행을 만들었을 때만(멱등이라 재실행은 이벤트 없음). 행위자 문맥은 부르는 쪽이 연다:
+            # 요청 안은 `seeding_as`, `post_migrate`·`seed_kit_owner`는 `system`·`via=cli`.
+            audit_write(
+                "owner.seed",
+                "user",
+                user.pk,
+                meta={
+                    "user": user_created,
+                    "federated": federated,
+                    "membership": membership_created,
+                    "role": role_created,
+                },
+            )
+    return result
 
 
 def _ensure_federated_subject(user: User, *, iss: str, sub: str) -> bool:

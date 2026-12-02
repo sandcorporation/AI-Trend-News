@@ -29,6 +29,9 @@ type Message = dict[str, JSON]
 if TYPE_CHECKING:
     from django.test.client import _MonkeyPatchedWSGIResponse
 
+# 유효한 토큰은 요청 브리지(#253)가 소유자 사용자·멤버십을 시드하므로 모든 시험이 DB를 쓴다.
+pytestmark = pytest.mark.django_db
+
 META = "https://news.sandcorp.co.kr/.well-known/oauth-protected-resource"
 EDITOR_TOOLS = {
     "upsert_commentary",
@@ -257,7 +260,6 @@ def make_items(n: int) -> list[Item]:
     ]
 
 
-@pytest.mark.django_db
 def test_list_pending_items_clips_excerpt_and_caps_page_size(mcp: McpClient) -> None:
     item = make_items(1)[0]
     item.excerpt = "가" * 301
@@ -272,7 +274,6 @@ def test_list_pending_items_clips_excerpt_and_caps_page_size(mcp: McpClient) -> 
     assert "page_size" in mcp.fails("list_pending_items", {"page_size": 51})
 
 
-@pytest.mark.django_db
 def test_editor_run_scenario(mcp: McpClient, admin_client: Client) -> None:
     items = make_items(4)
     started = mcp.ok("start_editor_run", {})
@@ -392,7 +393,6 @@ def test_editor_run_scenario(mcp: McpClient, admin_client: Client) -> None:
     )
 
 
-@pytest.mark.django_db
 def test_recent_articles_respects_days(mcp: McpClient) -> None:
     category = article_service.add_category("IT").slug
     items = make_items(2)
@@ -417,7 +417,6 @@ def test_recent_articles_respects_days(mcp: McpClient) -> None:
     assert "invalid arguments" in mcp.fails("list_recent_articles", {"days": 0})
 
 
-@pytest.mark.django_db
 def test_unfinished_run_counts_as_missed_after_24_hours(admin_client: Client) -> None:
     run = editor_runs.start_run().run
     assert run.state(run.started_at + timedelta(hours=23)) is EditorRun.State.RUNNING
@@ -434,7 +433,6 @@ def test_unfinished_run_counts_as_missed_after_24_hours(admin_client: Client) ->
     assert admin_client.get(reverse("admin:editor_editorrun_add")).status_code == 403
 
 
-@pytest.mark.django_db
 def test_start_run_closes_only_stale_unfinished_routine_runs(mcp: McpClient) -> None:
     now = timezone.now()
     long_ago = now - editor_runs.STALE_AFTER - timedelta(minutes=1)
@@ -471,7 +469,6 @@ def test_start_run_closes_only_stale_unfinished_routine_runs(mcp: McpClient) -> 
     )
 
 
-@pytest.mark.django_db
 def test_append_note_only_to_recently_finished_routine_runs(mcp: McpClient) -> None:
     run_id = mcp.ok("start_editor_run", {})["run_id"]
     assert isinstance(run_id, int)

@@ -28,6 +28,7 @@ from articles.models import (
     Tag,
 )
 from collection.models import Item
+from services.audit import audit_owner_write, audit_write
 from services.outbound import is_bot
 
 MAX_TAG_LENGTH = 50  # `Tag.name` 열 길이
@@ -200,7 +201,10 @@ def add_category(name: str, order: int | None = None, slug: str | None = None) -
         last = Category.objects.order_by("-order").first()
         order = last.order + 1 if last else 0
     slug = check_category_slug(slug) if slug else make_slug(name, Category, "category")
-    return Category.objects.create(name=name, order=order, slug=slug)
+    with transaction.atomic():
+        category = Category.objects.create(name=name, order=order, slug=slug)
+        audit_write("category.create", "category", category.pk)
+    return category
 
 
 def get_category(slug: str) -> Category:
@@ -221,18 +225,26 @@ def update_category(
 ) -> Category:
     """이름·순서·slug를 고친다. slug를 바꾸면 옛 값을 기록해 옛 링크가 301로 이어진다."""
     category = get_category(slug)
+    given: list[str] = []
     if name is not None:
         name = name.strip()
         if not name:
             raise ArticleError("분야 이름이 비어 있습니다.")
         if Category.objects.filter(name=name).exclude(pk=category.pk).exists():
             raise CategoryExists(f"이미 있는 분야입니다: {name}")
+        if name != category.name:
+            given.append("name")
         category.name = name
     if order is not None:
+        if order != category.order:
+            given.append("order")
         category.order = order
     if new_slug is not None and new_slug.strip() != category.slug:
         record_slug_change(category, check_category_slug(new_slug, exclude=category))
+        given.append("slug")
     category.save()
+    if given:  # 값이 그대로면 이벤트 없음
+        audit_write("category.update", "category", category.pk, fields=given)
     return category
 
 
@@ -260,8 +272,10 @@ def delete_category(slug: str, *, confirm: bool = False) -> int:
     item_ids = list(
         ArticleItem.objects.filter(article__category=category).values_list("item_id", flat=True)
     )
+    category_id = category.pk
     category.delete()
     Item.objects.filter(pk__in=item_ids).update(status=Item.Status.DISCARDED)
+    audit_write("category.delete", "category", category_id, meta={"articles": count})
     return count
 
 
@@ -281,6 +295,7 @@ def reorder_categories(slugs: Iterable[str]) -> list[Category]:
         )
     for position, slug in enumerate(wanted):
         Category.objects.filter(pk=existing[slug].pk).update(order=position)
+    audit_write("category.reorder", "category", "", meta={"count": len(wanted)})
     return list_categories()
 
 
@@ -379,6 +394,7 @@ def create_article(
     _sync_published_at(article, only_earlier=False)
     article.save(update_fields=["published_at", "updated_at"])
     article.tags.set(_tags(tags))
+    audit_owner_write(actor, "article.create", "article", article.pk)
     return article
 
 
@@ -411,9 +427,11 @@ def update_article(
     오류 없이 나머지만 반영하고 `article.ignored_fields`에 무시한 칸을 남긴다.
     """
     article = get_article(article_id)
-    _bind(article, add_item_ids)
+    new_item_ids = list(add_item_ids)
+    _bind(article, new_item_ids)
     _sync_published_at(article, only_earlier=True)
     ignored: list[str] = []
+    changed: list[str] = []  # 값이 실제로 바뀐 칸만 감사에 남긴다
     for name, value in (("title", title), ("summary", summary)):
         if value is None:
             continue
@@ -423,13 +441,24 @@ def update_article(
         elif getattr(article, f"{name}_overridden"):
             ignored.append(name)
             continue
+        if getattr(article, name) != value:
+            changed.append(name)
         setattr(article, name, value)
     article.ignored_fields = tuple(ignored)
     if image_url is not None:
+        if image_url != article.image_url:
+            changed.append("image_url")
         article.image_url = image_url
     article.save()
     if tags is not None:
-        article.tags.set(_tags(tags))
+        new_tags = _tags(tags)
+        if {t.pk for t in new_tags} != set(article.tags.values_list("pk", flat=True)):
+            changed.append("tags")
+        article.tags.set(new_tags)
+    if new_item_ids:
+        changed.append("items")
+    if changed:
+        audit_owner_write(actor, "article.update", "article", article.pk, fields=changed)
     return article
 
 
@@ -443,9 +472,11 @@ def set_flags(
 ) -> Article:
     """게시·추천 변경. 편집자는 대표가 덮어쓴 플래그를 못 바꾸고, 대표가 바꾸면 표시가 남는다."""
     article = get_article(article_id)
+    changed: list[str] = []
     for name, value in (("published", published), ("featured", featured)):
         if value is None or getattr(article, name) == value:
             continue
+        changed.append(name)
         label = "게시" if name == "published" else "추천"
         if actor is Actor.EDITOR:
             if getattr(article, f"{name}_overridden"):
@@ -457,6 +488,8 @@ def set_flags(
             setattr(article, f"{name}_overridden", True)
         setattr(article, name, value)
     article.save()
+    if changed:  # 둘 다 그대로면 이벤트 없음(admin 저장이 늘 부른다)
+        audit_owner_write(actor, "article.flags", "article", article.pk, fields=changed)
     return article
 
 
@@ -472,7 +505,10 @@ def recent_articles(days: int, now: datetime | None = None) -> list[Article]:
 
 def delete_article(article_id: int) -> None:
     """수집물은 미처리로 돌아가고 SeenUrl은 그대로다(pre_delete 신호)."""
-    get_article(article_id).delete()
+    article = get_article(article_id)
+    with transaction.atomic():
+        article.delete()
+        audit_write("article.delete", "article", article_id)
 
 
 # --- 수집물 ---
@@ -491,6 +527,7 @@ def discard_item(actor: Actor, item_id: int) -> Item:
         )
     item.status = Item.Status.DISCARDED
     item.save(update_fields=["status"])
+    audit_owner_write(actor, "item.discard", "item", item.pk)
     return item
 
 

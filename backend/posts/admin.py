@@ -2,13 +2,14 @@ from django.contrib import admin, messages
 from django.db.models import QuerySet
 from django.http import HttpRequest
 
+from core.admin_audit import AuditedModelAdmin
 from posts.models import Post
 from services import posts as svc
 from services.articles import Actor
 
 
 @admin.register(Post)
-class PostAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class PostAdmin(AuditedModelAdmin):
     """초안 목록과 복사 화면. 문구는 편집자가 쓰므로 여기서는 읽기 전용이고, 올림 표시만 한다."""
 
     change_form_template = "admin/posts/post/change_form.html"
