@@ -15,6 +15,7 @@
 규칙을 우회하게 되기 때문이다. `Principal`은 감사 행위자·스코프 확인용이다.
 """
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from django.conf import settings
+from django.db import transaction
 from django.http import HttpRequest
 from sandcorp_authkit.django import BearerAuth
 from sandcorp_authkit.tokens import AccessToken as AuthkitAccessToken
@@ -35,6 +37,8 @@ from sandcorp_kit.perm.effective import delegated_scopes
 
 from core.kit_scopes import to_kit
 from core.kit_seed import owner_user, seed_owner, seeded_membership, seeding_as
+
+logger = logging.getLogger(__name__)
 
 type BridgeVia = Literal["api", "mcp"]
 
@@ -93,8 +97,19 @@ def bind_request(request: HttpRequest, token: AuthkitAccessToken, *, via: Bridge
     # 이미 시드된 소유자의 요청(대부분)은 읽기만 한다 — UPDATE·INSERT·행 잠금 없이 멤버십을 얻는다.
     membership = None if created else seeded_membership(user)
     if membership is None:
-        with seeding_as(sub=token.sub, client_id=token.client_id, via=via):
-            seed_owner(user_created=created)
+        # 시드 실패가 검증된 토큰의 요청을 500으로 만들지 않는다(로그인 콜백과 같은 규칙):
+        # savepoint로 시드만 되돌리고 로그를 남긴 채 멤버십 없이(스코프 빈 집합) 진행한다. 복구는
+        # `manage.py seed_kit_owner`·다음 `post_migrate`.
+        try:
+            with (
+                seeding_as(sub=token.sub, client_id=token.client_id, via=via),
+                transaction.atomic(),
+            ):
+                seed_owner(user_created=created)
+        except Exception:
+            logger.exception(
+                "kit owner seed failed on bearer request; run `manage.py seed_kit_owner`"
+            )
         membership = Membership.objects.filter(tenant=current_tenant(), user=user).first()
     tenant = current_tenant()
     principal = Principal(

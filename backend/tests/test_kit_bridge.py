@@ -8,6 +8,7 @@ from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test import Client, RequestFactory, override_settings
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 from sandcorp_authkit.tokens import AccessToken as AuthkitAccessToken
 from sandcorp_kit.audit.context import audit_context, current_actor, current_audit_context
 from sandcorp_kit.audit.models import AuditEvent
@@ -179,6 +180,82 @@ def test_bearer_reseeds_when_owner_role_assignment_is_missing(
     api_get(client, token_signer.token(scope="admin"))
 
     assert RoleAssignment.objects.filter(role__key="owner").count() == 1
+
+
+def test_seed_failure_on_first_bearer_does_not_break_the_request(
+    client: Client, token_signer: Signer, monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    """느린 길 시드가 실패해도 검증된 토큰의 요청은 진행한다(500 아님): savepoint로 시드만 되돌리고
+    로그를 남기며 멤버십 없이(스코프 빈 집합) 간다. `seed_kit_owner`가 복구한다(#265)."""
+
+    def boom(*, user_created: bool = False) -> None:
+        raise RuntimeError("seed down")
+
+    monkeypatch.setattr(kit_bridge, "seed_owner", boom)
+    with caplog.at_level("ERROR", logger="core.kit_bridge"):
+        principal, _ = bound(authkit_token())
+    assert principal.membership_id is None and principal.scopes == frozenset()
+    assert "kit owner seed failed on bearer request" in caplog.text
+    assert not Membership.objects.exists()  # 부분 시드가 남지 않는다
+
+    assert api_get(client, token_signer.token(scope="admin")).status_code == 200  # 인증은 authkit
+    monkeypatch.undo()
+    principal, _ = bound(authkit_token())  # 시드가 돌아오면 다음 요청이 복구한다
+    assert principal.membership_id is not None
+    assert principal.scopes == {"news.admin", "news.editor"}
+
+
+def test_binding_to_another_user_seeds_and_warns_only_once(
+    monkeypatch: pytest.MonkeyPatch, caplog: Any
+) -> None:
+    """`(iss, sub)` 행이 다른 사용자에 묶여 있으면 시드는 다시 묶지 않는다. 그 뒤 요청은
+    「행이 있다」만 보고 빠른 길로 가서 시드·경고가 요청마다 되풀이되지 않는다(#265)."""
+    get_user_model().objects.create_user("someone-else")
+    other = get_user_model().objects.get(username="someone-else")
+    FederatedSubject.objects.create(
+        iss=settings.AUTH_ISSUER, sub=OWNER, user=other, created_at=timezone.now()
+    )
+    seeded: list[int] = []
+    real = seed_owner
+
+    def counted(**kw: bool) -> Any:
+        seeded.append(1)
+        return real(**kw)
+
+    monkeypatch.setattr(kit_bridge, "seed_owner", counted)
+
+    with caplog.at_level("WARNING", logger="core.kit_seed"):
+        first, _ = bound(authkit_token())
+        second, _ = bound(authkit_token())
+        third, _ = bound(authkit_token())
+
+    assert len(seeded) == 1
+    assert caplog.text.count("is bound to another user") == 1
+    owner = get_user_model().objects.get(username=OWNER)
+    assert FederatedSubject.objects.get(iss=settings.AUTH_ISSUER, sub=OWNER).user_id == other.pk
+    assert first.membership_id == second.membership_id == third.membership_id is not None
+    assert second.user_id == str(owner.pk)
+
+
+def test_disabled_membership_fast_path_writes_nothing_and_has_no_scopes() -> None:
+    """빠른 길의 비활성 멤버십: 시드가 되살리지도 배정하지도 않고, `Principal`은 그 멤버십을
+    가리키되 스코프는 빈 집합이다(#265)."""
+    first, _ = bound(authkit_token())
+    assert first.membership_id is not None
+    membership = Membership.objects.get(pk=first.membership_id)
+    membership.status = Membership.Status.DISABLED
+    membership.save()
+    RoleAssignment.objects.filter(membership=membership).delete()
+
+    with CaptureQueriesContext(connection) as ctx:
+        second, _ = bound(authkit_token())
+
+    assert writes_in(ctx) == []
+    assert second.membership_id == membership.pk
+    assert second.scopes == frozenset()
+    membership.refresh_from_db()
+    assert membership.status == Membership.Status.DISABLED
+    assert not RoleAssignment.objects.filter(membership=membership).exists()
 
 
 def test_seeding_as_inherits_request_id_and_restores_context() -> None:
