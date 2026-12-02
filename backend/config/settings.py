@@ -3,6 +3,7 @@
 import os
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 from config import database, kit_switch
 
@@ -43,6 +44,13 @@ INSTALLED_APPS = [
     "sandcorp_kit.perm",
     "sandcorp_kit.auth",
     "sandcorp_kit.mcp",
+    # 개인정보(#274): `privacy`는 보관 정책·접속기록·필드 암호화, `jobs`는 보관 정책 등록의
+    # 전제(키트가 정책 등록을 거부), `storage`는 파기가 파일이 없어도 그 자리를 불러서다. 키트의
+    # 주기 작업기는 돌리지 않는다 — 스케줄러(`services/scheduler.py`)가 `purge_personal_data`를
+    # 부른다.
+    "sandcorp_kit.jobs",
+    "sandcorp_kit.storage",
+    "sandcorp_kit.privacy",
     "mcpserver",
     "core",
     "collection",
@@ -154,8 +162,42 @@ MIDDLEWARE = _KIT_BUNDLE.middleware
 # authkit이고 키트 `AuditMiddleware`·`TenantMiddleware`만 붙는다(MIDDLEWARE). 사용자는 소유자
 # 1인뿐이라 단일 테넌트(기본 테넌트는 처음 쓸 때
 # 자동 생성). 역할은 기본 `owner`(스코프 `*`)만 쓴다.
-SANDCORP_KIT = {
+#
+# 파기 원장(#274): 파기마다 한 줄(모델·기본 키·정책 이름·동작·시각 — 개인정보 없음)을 DB 밖 추가
+# 전용 폴더에 먼저 적는다. 백업에서 DB를 되살려도 원장은 그대로라 이미 파기한 행을 알아채고 다시
+# 지운다(`docs/ops/personal-data.md`). 컨테이너 안 경로는 compose 마운트 대상과 같아야 해서
+# 환경 변수로 바꾸지 않는다(호스트 쪽만 `PURGE_LEDGER_DIR`로 옮긴다). 키트 로컬 어댑터는 없는
+# 폴더를 스스로 만들어 컨테이너와 함께 사라지므로 `services/personal_data.py`가 파기 전에 폴더가
+# 이미 있고 마운트인지 확인한다(`PURGE_LEDGER_REQUIRE_MOUNT=0`은 컨테이너 밖 실행용).
+PURGE_LEDGER_ROOT = "/var/lib/news/purge"
+PURGE_LEDGER_REQUIRE_MOUNT = env("PURGE_LEDGER_REQUIRE_MOUNT", "1") != "0"
+# 스케줄러가 매시 `purge_personal_data`(보관 기간 지난 문의·제출 기록·접속기록 파기)를 돌릴지.
+# 기본 꺼짐 — 운영자가 `purge_personal_data --dry-run`으로 첫 대상 수를 보고 켠다.
+PERSONAL_DATA_PURGE_ENABLED = env("PERSONAL_DATA_PURGE_ENABLED", "0") == "1"
+# 문의 이름·연락처의 옛 평문 열을 새 행에도 같이 쓸지(#274, 평문 열은 후속에서 지운다). 봉인 이전을
+# 되돌릴 수 있게 기본 켜짐 — `kit_privacy keys`로 봉인을 확인한 뒤 0으로 끈다.
+INQUIRY_PLAINTEXT_MIRROR = env("INQUIRY_PLAINTEXT_MIRROR", "1") != "0"
+SANDCORP_KIT: dict[str, Any] = {
     "TENANCY": "single",
+    "SLOTS": {
+        "privacy.ledger": {"adapter": "local", "account": "main"},
+        # 파기가 파일이 없어도 저장소 자리를 불러서 둔다. 이 사이트는 키트 저장소에 아무것도
+        # 올리지 않으므로 원장 옆의 빈 폴더를 가리킨다.
+        "storage.backend": {"adapter": "local", "account": "main"},
+    },
+    "ADAPTERS": {
+        "privacy.ledger": {
+            "local": {"main": {"ID": "news-purge-ledger", "OPTIONS": {"ROOT": PURGE_LEDGER_ROOT}}}
+        },
+        "storage.backend": {
+            "local": {
+                "main": {
+                    "ID": "news-unused-files",
+                    "OPTIONS": {"ROOT": f"{PURGE_LEDGER_ROOT}/files"},
+                }
+            }
+        },
+    },
     # 소유자 1인 사이트라 해시 사슬(행마다 앞 행 해시를 잇는 잠금 경합)이 필요 없다(#250).
     "AUDIT": {"HASH_CHAIN": False},
     # MCP(#255): 전송·도구 레지스트리는 키트 mcp, 토큰 검증은 계속 authkit(`mcpserver.views`).
@@ -210,6 +252,11 @@ SANDCORP_KIT = {
         },
     },
 }
+# 로컬 개발(`DJANGO_DEBUG=1`)에서 암호화 키 env가 없으면 키트의 개발 키(SECRET_KEY에서 파생)를 쓰게
+# 한다 — 키트는 DEBUG를 보지 않고 `ALLOW_FAKE`만 보기 때문이다. 운영은 DEBUG가 꺼져 있고 키가 없으면
+# `kit_core.E173`이 migrate·check를 막는다(`docs/ops/personal-data.md`).
+if DEBUG and not os.environ.get("KIT_ENCRYPTION_KEYS"):
+    SANDCORP_KIT["ALLOW_FAKE"] = True
 # 키트 `kit_core.E141`(오류 — migrate도 막는다): 기본 메일 연결은 키트 가드여야 한다.
 # 이 사이트는 메일을 보내지 않는다(문의는 portfolio 전송). 실제 백엔드는 키트 기본(SMTP)이다.
 MAILERS = {"default": {"BACKEND": "sandcorp_kit.core.mail.GuardedBackend"}}

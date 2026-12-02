@@ -6,6 +6,7 @@
 import logging
 from collections.abc import Callable
 
+from django.conf import settings
 from django.core.management import call_command
 
 logger = logging.getLogger("scheduler")
@@ -16,8 +17,12 @@ COMMANDS: tuple[str, ...] = (
     "prune_items",
     "check_alerts",
     "resend_inquiries",
+    "purge_personal_data",
     "run_editor",
 )
+
+# 설정이 켜져 있어야 부르는 명령(이름 → settings 이름). 첫 파기 대상 수를 보기 전엔 꺼 둔다.
+GATED: dict[str, str] = {"purge_personal_data": "PERSONAL_DATA_PURGE_ENABLED"}
 
 CommandCaller = Callable[[str], object]
 
@@ -28,6 +33,9 @@ def run_cycle(
     """명령을 차례로 부른다. 이름 → 성공 여부를 돌려준다. 예외는 기록만 하고 계속한다."""
     results: dict[str, bool] = {}
     for name in commands:
+        if name in GATED and not getattr(settings, GATED[name]):
+            logger.info("명령 건너뜀: %s (%s 꺼짐)", name, GATED[name])
+            continue
         logger.info("명령 시작: %s", name)
         try:
             call(name)

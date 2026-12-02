@@ -130,9 +130,9 @@
   (둘 다 켠 묶음이 쓴다 — `config/kit_switch.py`).
 - **0.4.0(`django-v0.4.0`, #256과 함께 올림)**: 새 마이그레이션 9개는 새 앱(`kit_storage`·`kit_documents`·`kit_payments`·`kit_privacy`)과
   `kit_notify` 0007뿐이다 — 이 사이트가 설치한 앱(`kit_core`·`kit_audit`·`kit_perm`·`kit_auth`·`kit_mcp`)의 목록은 0.2.0과 같아 **`migrate`가 할 일이
-  없다**(`tests/test_kit_install.py::test_kit_0_4_0_runs_only_installed_app_migrations`). `[privacy]` extras·암호화 키(`KIT_ENCRYPTION_KEYS`·
-  `KIT_BLIND_INDEX_KEY`)는 `kit_notify` 웹훅·`kit_privacy`를 설치할 때만 필요하고 이 사이트는 둘 다 쓰지 않으므로 없어도 기동·`check`가 막히지
-  않는다. 새 점검 `kit_auth.E005`(`AUTH["ON_BEARER_REJECTED"]` 불러오기 실패)·`kit_core.W181`(읽지 않는 옛 설정 키)은 이 사이트에서 나지
+  없다**(`tests/test_kit_install.py::test_kit_0_4_0_runs_only_installed_app_migrations`). (그 뒤 #274가 `kit_jobs`·`kit_storage`·`kit_privacy`를
+  설치했다 — `[privacy]` extras·암호화 키가 필요해졌고 키가 없으면 `kit_core.E173`이 `migrate`·`check`를 막는다.
+  `docs/ops/personal-data.md`.) 새 점검 `kit_auth.E005`(`AUTH["ON_BEARER_REJECTED"]` 불러오기 실패)·`kit_core.W181`(읽지 않는 옛 설정 키)은 이 사이트에서 나지
   않고(`ON_BEARER_REJECTED`는 기본 — 설정하지 않는다) `check --deploy`에 키트 경고도 없다(`test_kit_0_4_0_checks_do_not_grow`).
 
 ## 2차(토큰 검증을 키트로 옮김) 운용
