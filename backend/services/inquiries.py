@@ -22,6 +22,7 @@ from adapters.portfolio import (
     is_configured,
 )
 from core.korean import josa
+from inquiries.fields import Unreadable
 from inquiries.models import Inquiry, SubmitAttempt
 from inquiries.retention import (
     SUBMIT_ATTEMPT_LIMIT,
@@ -134,6 +135,10 @@ def deliver(inquiry: Inquiry, now: datetime) -> bool:
         return False
     if not is_configured():
         logger.warning("문의 %s: PORTFOLIO_INQUIRY_* 설정 없음 — 대기열에만 둔다", inquiry.pk)
+        return False
+    if isinstance(inquiry.name_enc, Unreadable) or isinstance(inquiry.contact_enc, Unreadable):
+        # 키가 틀려 봉인 값을 못 푼다 — 빈 값으로 보내면 거절(422)돼 영구실패로 굳으니 대기로 둔다.
+        logger.error("문의 %s: 봉인 값을 풀 수 없어 보내지 않는다 — 암호화 키를 확인", inquiry.pk)
         return False
     inquiry.attempts += 1
     try:

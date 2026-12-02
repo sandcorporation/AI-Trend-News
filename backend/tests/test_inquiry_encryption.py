@@ -200,6 +200,14 @@ def test_wrong_key_does_not_crash_reads_or_destroy_the_sealed_value(
     loaded = Inquiry.objects.get(pk=row.pk)
     assert isinstance(loaded.name_enc, Unreadable)
     assert loaded.name_value == "" and loaded.contact_value == ""
+
+    # 재전송: 빈 값으로 보내 영구실패로 굳히지 않고 대기로 남긴다. 키를 고치면 보낸다.
+    fake_portfolio.error = None
+    resend_pending(NOW)
+    assert fake_portfolio.sent == []
+    kept = Inquiry.objects.get(pk=row.pk)
+    assert kept.status == Inquiry.Status.PENDING and kept.attempts == 1  # 제출 때 한 번뿐
+
     assert list(Inquiry.objects.all())
     assert "키 ttest 를 모른다" in caplog.text  # 키 id만 — 값은 없다
     assert "봉인이름" not in caplog.text
@@ -212,6 +220,12 @@ def test_wrong_key_does_not_crash_reads_or_destroy_the_sealed_value(
     # 복구 키로 이전 키를 다시 적재하면 읽힌다.
     monkeypatch.setenv("KIT_RECOVERY_KEYS", f"ttest:{old_key_material()}")
     assert Inquiry.objects.get(pk=row.pk).name_enc == "봉인이름"
+
+    # 키를 고치면 같은 행이 그대로 나간다.
+    resend_pending(NOW)
+    assert [(p["name"], p["contact"]) for p in fake_portfolio.sent] == [
+        ("봉인이름", "sealed-contact@example.com")
+    ]
 
 
 def old_key_material() -> str:
@@ -293,6 +307,21 @@ def test_clear_plaintext_fails_and_clears_nothing_when_a_row_is_not_sealed() -> 
     seal_unsealed(Inquiry)
     assert clear_plaintext(Inquiry) == 2
     assert raw(legacy.pk, "name") == "" and Inquiry.objects.get(pk=legacy.pk).name_value == "옛이름"
+
+
+def test_clear_plaintext_fails_when_the_sealed_value_differs_from_the_plaintext() -> None:
+    row = Inquiry.objects.create(
+        name="가",
+        contact="a@example.com",
+        name_enc="가",
+        contact_enc="다른@example.com",
+        message="x",
+    )
+
+    with pytest.raises(PlaintextNotSealed):
+        clear_plaintext(Inquiry)
+
+    assert raw(row.pk, "contact") == "a@example.com" and raw(row.pk, "name") == "가"
 
 
 def test_clear_plaintext_fails_when_a_sealed_value_cannot_be_read(

@@ -10,6 +10,7 @@ from django.apps.registry import Apps
 from django.db import migrations
 from django.db.backends.base.schema import BaseDatabaseSchemaEditor
 
+# 앱 코드를 import한다 — `clear_plaintext`의 동작을 바꾸면 이 마이그레이션도 바뀐다(시험이 고정).
 from inquiries.sealing import clear_plaintext
 
 

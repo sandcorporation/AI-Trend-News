@@ -73,8 +73,9 @@ class PlaintextNotSealed(RuntimeError):
 def clear_plaintext(model: type[models.Model]) -> int:
     """옛 평문 열(`name`·`contact`)을 빈 값으로 비우고 비운 행 수를 돌려준다(#276).
 
-    평문이 있는데 짝인 봉인 열이 비었거나 풀 수 없는(`Unreadable`) 행이 하나라도 있으면 **아무 것도
-    비우지 않고** `PlaintextNotSealed`를 올린다 — 평문을 잃는 길이 없다. 여러 번 돌려도 같다.
+    평문이 있는데 짝인 봉인 열이 비었거나 풀 수 없거나(`Unreadable`) 평문과 다른 행이 하나라도
+    있으면 **아무 것도 비우지 않고** `PlaintextNotSealed`를 올린다 — 평문을 잃는 길이 없다.
+    여러 번 돌려도 같다.
     """
     rows: list[tuple[int, list[str]]] = []
     unsealed: list[int] = []
@@ -88,13 +89,14 @@ def clear_plaintext(model: type[models.Model]) -> int:
             held = [plain for plain, _ in _PAIRS if getattr(row, plain)]
             if not held:
                 continue
-            if all(getattr(row, f"{plain}_enc") for plain in held):
+            # 봉인 값이 있고 평문과 같아야 비운다(다르면 평문이 유일한 사본일 수 있다).
+            if all(getattr(row, f"{plain}_enc") == getattr(row, plain) for plain in held):
                 rows.append((row.pk, held))
             else:
                 unsealed.append(row.pk)
     if unsealed:
         raise PlaintextNotSealed(
-            f"봉인되지 않은 평문이 남은 문의 {len(unsealed)}건(id {unsealed[:10]}) — "
+            f"봉인되지 않았거나 평문과 다른 값이 남은 문의 {len(unsealed)}건(id {unsealed[:10]}) — "
             "비우면 값을 잃는다. 키를 확인하고 `manage.py seal_inquiries`를 먼저 돌린다. "
             "아무 것도 비우지 않았다."
         )

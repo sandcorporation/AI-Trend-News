@@ -101,12 +101,16 @@ env 두 개(운영 `.env`에만, 값은 저장소·로그·이슈에 남기지 �
 | `0002_sealed_name_contact` (스키마) | 봉인 열 `name_enc`·`contact_enc` 추가(`db_default=""`, 널 아님) | `migrate inquiries 0001` — 봉인 열만 버린다 |
 | `0003_seal_existing_name_contact` (**데이터**) | 평문 열 → 봉인 열 복사(저장 직후 다시 읽어 대조). 평문 열은 **그대로 둔다** | `RunPython.noop` — 평문이 남아 있어 잃는 것이 없다 |
 | 코드(배포 1, #276) | 새 행은 봉인 열에만 쓴다(`INQUIRY_PLAINTEXT_MIRROR`와 평문 쓰기·읽기 경로를 코드째 걷었다). 읽기는 봉인 열만 | 이전 배포로 되돌리면 옛 코드가 평문 열도 다시 쓴다(열은 남아 있다) |
-| `0004_clear_plaintext_name_contact` (**데이터**, 배포 1) | 평문 열 `name`·`contact`의 값을 빈 값으로 비운다. 평문이 있는데 봉인 열이 비었거나 풀 수 없는 행이 하나라도 있으면 아무 것도 비우지 않고 멈춘다(마이그레이션 전체 롤백) | `RunPython.noop` — 비운 평문은 복원하지 않는다. 되돌리기 전에 봉인 열이 있는지 `kit_privacy keys`로 본다(봉인 열은 그대로) |
-| 열 삭제(배포 2, 후속 PR) | `name`·`contact` 열과 모델 필드 삭제. 지우기라 expand/contract의 contract 쪽이다 — 마이그레이션 파일에 `# sandcorp: destructive-ok — <이유>`를 적는다 | 열을 다시 만들 수 있지만 값은 없다(봉인 열에서 읽는다) |
+| `0004_clear_plaintext_name_contact` (**데이터**, 배포 1) | 평문 열 `name`·`contact`의 값을 빈 값으로 비운다. 평문이 있는데 봉인 열이 비었거나 풀 수 없거나 평문과 다른 행이 하나라도 있으면 아무 것도 비우지 않고 멈춘다(마이그레이션 전체 롤백). **선행 조건(staging→main 병합 전): 키 백업 확인 + 운영 `kit_privacy keys`로 봉인 안 된 행 0건** — 0004부터 봉인 값이 유일한 원본이다 | `RunPython.noop` — 비운 평문은 복원하지 않는다. 되돌리기 전에 봉인 열이 있는지 `kit_privacy keys`로 본다(봉인 열은 그대로) |
+| 열 삭제(배포 2, 후속 PR) | `name`·`contact` 열과 모델 필드 삭제. 지우기라 expand/contract의 contract 쪽이다 — 마이그레이션 파일에 `# sandcorp: destructive-ok — <이유>`를 적는다. **같은 파일에서 `RemoveField` 앞에 `RunPython`을 둔다**: 남은 평문을 다시 검사하고(`clear_plaintext`) 봉인 안 된 행이 있으면 멈추고, 없으면 비운다 — `0004`는 한 번만 돌기 때문이다 | 열을 다시 만들 수 있지만 값은 없다(봉인 열에서 읽는다) |
 
 배포 1을 올린 뒤 `.env`의 `INQUIRY_PLAINTEXT_MIRROR` 줄은 지워도 된다(코드가 더는 읽지 않는다).
-배포 중에 옛 코드가 쓴 행(평문·봉인 열이 둘 다 찬 행)은 `0004`가 평문을 비우고, 옛 코드가 키 없이
-평문 열에만 쓴 행이 있으면 `0004`가 멈추니 `manage.py seal_inquiries`(여러 번 돌려도 같다)로 옮긴 뒤 다시 돌린다. 확인:
+`0004`는 **한 번만** 돈다. `migrate` 뒤 web·scheduler가 바뀌기 전(또는 롤백 뒤)에 옛 이미지가 쓴 행은
+평문이 다시 남는다 — 읽기는 봉인 열만 보므로 동작에는 문제없고, 남은 평문은 배포 2의 마이그레이션이
+비운다(위 표). 옛 코드가 키 없이 평문 열에만 쓴 행(봉인 열이 빈 행)이 있으면 `0004`가 멈추니
+`manage.py seal_inquiries`(여러 번 돌려도 같다)로 옮긴 뒤 다시 돌린다. 키가 틀려 봉인 값을 못 푸는
+행은 재전송하지 않고 대기로 남긴다(빈 값으로 보내 영구실패로 굳지 않게) — 키를 고치면 다음 주기에
+나간다. 확인:
 
 ```sh
 dc exec -T scheduler python manage.py kit_privacy keys
