@@ -9,6 +9,7 @@ import importlib
 import io
 import secrets
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -18,7 +19,6 @@ from django.core.checks import run_checks
 from django.core.management import call_command
 from django.db import connection
 from django.db.migrations.executor import MigrationExecutor
-from django.db.migrations.loader import MigrationLoader
 from sandcorp_kit.core import crypto
 from sandcorp_kit.core.errors import KitConfigError
 
@@ -75,44 +75,18 @@ def columns() -> set[str]:
         }
 
 
-def old_model() -> Any:
-    """배포 1 이미지의 모델 — 평문 `name`·`contact`를 NOT NULL·`db_default` 없이 가진 0004 상태."""
-    state = MigrationLoader(connection).project_state(
-        ("inquiries", "0004_clear_plaintext_name_contact")
-    )
-    return state.apps.get_model("inquiries", "Inquiry")
-
-
-def test_new_inquiries_are_sealed_and_the_model_no_longer_knows_the_plaintext_columns(
+def test_new_inquiries_are_sealed_and_the_plaintext_columns_are_gone(
     fake_portfolio: FakeGateway,
 ) -> None:
-    """배포 2a(#276, 0005): 코드·상태에는 평문 필드가 없고, DB 열은 `DEFAULT ''`로 남는다."""
+    """배포 2b(#276, 0006): 평문 열 `name`·`contact`는 모델에도 DB에도 없다."""
     assert not {f.name for f in Inquiry._meta.get_fields()} & {"name", "contact"}
-    assert {"name", "contact", "name_enc", "contact_enc"} <= columns()  # 열 삭제는 2b
+    assert {"name_enc", "contact_enc"} <= columns()
+    assert not {"name", "contact"} & columns()
 
-    row = pending_row(fake_portfolio)  # INSERT가 평문 열을 몰라도 된다(열 기본값)
+    row = pending_row(fake_portfolio)
 
-    assert raw(row.pk, "name") == "" and raw(row.pk, "contact") == ""
     assert row.name_value == "봉인이름" and row.contact_value == "sealed-contact@example.com"
     assert not hasattr(django_settings, "INQUIRY_PLAINTEXT_MIRROR")
-
-
-def test_the_previous_image_model_still_reads_and_writes_after_0005(
-    fake_portfolio: FakeGateway,
-) -> None:
-    """배포 틈·헬스 실패 롤백·`ROLLBACK_SHA`로 옛 이미지가 돌아와도 INSERT·SELECT가 된다."""
-    old = old_model()
-    new_row = pending_row(fake_portfolio)
-
-    written = old.objects.create(name_enc="옛이미지", contact_enc="old@example.com", message="x")
-
-    assert (
-        old.objects.get(pk=new_row.pk).name_enc == "봉인이름"
-    )  # 새 코드가 쓴 행을 옛 모델이 읽는다
-    assert (
-        Inquiry.objects.get(pk=written.pk).name_enc == "옛이미지"
-    )  # 옛 모델이 쓴 행을 새 모델이 읽는다
-    assert raw(written.pk, "name") == ""
 
 
 def test_delivery_uses_the_sealed_values(fake_portfolio: FakeGateway) -> None:
@@ -252,7 +226,7 @@ def test_the_field_is_found_by_the_kit_key_tooling() -> None:
 
 
 # --- 평문 봉인·비우기(마이그레이션 0003·0004·0005) ----------------------------------------
-# 평문 열은 0005가 지워 진짜 표에는 없다 — 이력 모델을 흉내 내는 메모리 모델로 함수 논리를 본다
+# 평문 열은 0006이 지워 진짜 표에는 없다 — 이력 모델을 흉내 내는 메모리 모델로 함수 논리를 본다
 # (봉인 열의 암호화 자체는 위의 진짜 모델 시험이 본다).
 
 
@@ -424,41 +398,96 @@ def test_migration_0005_runs_the_clear_function_on_the_historical_model(
     assert seen == ["Inquiry"]
 
 
+def migration_0006() -> Any:
+    return importlib.import_module("inquiries.migrations.0006_drop_plaintext_name_contact")
+
+
 def test_inquiries_migrations_are_all_applied_and_match_the_models() -> None:
     """시험 DB는 마이그레이션을 처음부터 돌려 만든다 — 끝 상태가 모델과 같고 밀린 것이 없다."""
     executor = MigrationExecutor(connection)
     assert executor.loader.graph.leaf_nodes("inquiries") == [
-        ("inquiries", "0005_retire_plaintext_name_contact")
+        ("inquiries", "0006_drop_plaintext_name_contact")
     ]
     assert not executor.migration_plan(executor.loader.graph.leaf_nodes("inquiries"))
     call_command("makemigrations", "inquiries", "--check", "--dry-run", stdout=io.StringIO())
 
 
-def test_seal_command_seals_a_leftover_plaintext_row_through_the_0004_model() -> None:
-    """0005 뒤에도 열이 있는 동안 옛 이미지가 평문만 남긴 행을 복구할 수 있다."""
-    old = old_model()
-    row = old.objects.create(name="옛이름", contact="old@example.com", message="x")
+def test_migration_0006_checks_first_then_drops_both_columns_in_one_alter() -> None:
+    from django.db.migrations import RunPython, RunSQL
+
+    check, drop = migration_0006().Migration.operations
+    assert isinstance(check, RunPython) and check.reverse_code is not None
+    assert isinstance(drop, RunSQL) and isinstance(drop.sql, str)
+    assert drop.sql.count("ALTER TABLE") == 1  # 한 ALTER
+    assert "DROP COLUMN name" in drop.sql and "DROP COLUMN contact" in drop.sql
+    assert isinstance(drop.reverse_sql, str)  # 되돌리기: 두 열을 NOT NULL DEFAULT ''로 다시 만든다
+    assert drop.reverse_sql.count("NOT NULL DEFAULT ''") == 2
+    assert "varchar(50)" in drop.reverse_sql and "varchar(200)" in drop.reverse_sql
+    assert drop.state_operations == []  # 상태는 0005가 이미 지웠다
+
+
+class FakeCursor:
+    def __init__(self, ids: list[int]) -> None:
+        self.ids = ids
+        self.sql = ""
+
+    def __enter__(self) -> FakeCursor:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def execute(self, sql: str) -> None:
+        self.sql = sql
+
+    def fetchall(self) -> list[tuple[int]]:
+        return [(i,) for i in self.ids]
+
+
+def fake_editor(cursor: FakeCursor) -> Any:
+    return SimpleNamespace(connection=SimpleNamespace(cursor=lambda: cursor))
+
+
+def test_migration_0006_stops_when_plaintext_is_left_and_names_only_ids() -> None:
+    cursor = FakeCursor([4, 9])
+
+    with pytest.raises(RuntimeError) as caught:
+        migration_0006().ensure_plaintext_is_empty(django_apps, fake_editor(cursor))
+
+    assert "2건" in str(caught.value) and "[4, 9]" in str(caught.value)
+    assert "seal_inquiries" in str(caught.value)
+    assert "name <> ''" in cursor.sql and "contact <> ''" in cursor.sql
+
+
+def test_migration_0006_passes_when_the_plaintext_columns_are_empty() -> None:
+    migration_0006().ensure_plaintext_is_empty(django_apps, fake_editor(FakeCursor([])))
+
+
+def test_seal_and_clear_seals_leftovers_then_blanks_the_plaintext() -> None:
+    from inquiries.management.commands.seal_inquiries import seal_and_clear
+
+    both, legacy = sealed_row(), legacy_row()
+
+    assert seal_and_clear(fake_model(both, legacy)) == (1, 0, 2)
+    assert (legacy.name, legacy.name_enc, both.name) == ("", "옛이름", "")
+
+
+def test_seal_and_clear_clears_nothing_when_a_sealed_value_cannot_be_read() -> None:
+    from inquiries.management.commands.seal_inquiries import seal_and_clear
+
+    row = sealed_row()
+    row.name_enc = Unreadable("enc1:x")
+
+    assert seal_and_clear(fake_model(row)) == (0, 1, 0)
+    assert row.name == "가"
+
+
+def test_seal_command_has_nothing_to_do_once_the_plaintext_columns_are_gone() -> None:
+    from inquiries.management.commands.seal_inquiries import LAST_WITH_PLAINTEXT
+
+    assert LAST_WITH_PLAINTEXT in MigrationExecutor(connection).loader.graph.nodes
     out = io.StringIO()
 
     call_command("seal_inquiries", stdout=out)
 
-    assert "옮김 1건" in out.getvalue()
-    assert Inquiry.objects.get(pk=row.pk).name_value == "옛이름"
-    assert raw(row.pk, "name") == "옛이름"  # 평문은 2b의 검사·삭제가 맡는다
-
-
-def test_seal_command_has_nothing_to_do_once_the_plaintext_columns_are_gone(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from types import SimpleNamespace
-
-    monkeypatch.setattr(
-        connection.introspection,
-        "get_table_description",
-        lambda cursor, table: [SimpleNamespace(name="name_enc")],
-    )
-    out = io.StringIO()
-
-    call_command("seal_inquiries", stdout=out)
-
-    assert "평문 열이 DB에 이미 없다" in out.getvalue()
+    assert "옮김 0건" in out.getvalue() and "이미 없다" in out.getvalue()
