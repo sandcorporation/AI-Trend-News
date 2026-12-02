@@ -224,6 +224,35 @@ def test_dry_run_counts_without_deleting_or_writing_the_ledger(ledger_dir: Path)
     assert AccessLog.objects.count() == 1
 
 
+@pytest.mark.parametrize("tenant_exists", [False, True])
+def test_dry_run_writes_nothing_even_without_the_default_tenant(tenant_exists: bool) -> None:
+    """키트 `default_tenant()`는 없으면 INSERT한다 — dry-run은 그 길을 타지 않는다."""
+    from django.db import connection
+    from django.test.utils import CaptureQueriesContext
+    from sandcorp_kit.core.models import Tenant
+
+    if tenant_exists:
+        with with_tenant(default_tenant()):
+            record_at(NOW - YEAR - timedelta(days=2))
+    else:
+        Tenant.objects.all().delete()
+    inquiry(NOW - YEAR - timedelta(days=1))
+    SubmitAttempt.objects.create(ip="198.51.100.1", at=NOW - timedelta(days=91))
+
+    with CaptureQueriesContext(connection) as queries:
+        result = prune(dry_run=True)
+
+    writes = [
+        q["sql"]
+        for q in queries
+        if q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+    ]
+    assert writes == []
+    assert (Tenant.objects.exists()) is tenant_exists
+    assert (result.inquiries, result.submit_attempts) == (1, 1)
+    assert result.access_logs == (1 if tenant_exists else 0)
+
+
 def test_dry_run_works_even_when_the_ledger_is_not_ready(monkeypatch: pytest.MonkeyPatch) -> None:
     """운영에서 폴더를 만들기 전에도 첫 대상 수는 읽을 수 있다."""
     inquiry(NOW - YEAR - timedelta(days=1))

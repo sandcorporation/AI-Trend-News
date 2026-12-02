@@ -19,12 +19,13 @@ from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.utils import timezone
-from sandcorp_kit.core.context import default_tenant, with_tenant
+from sandcorp_kit.core.context import DEFAULT_TENANT_SLUG, default_tenant, with_tenant
 from sandcorp_kit.core.ext.adapter import Adapter
+from sandcorp_kit.core.models import Tenant
 from sandcorp_kit.privacy import access
 from sandcorp_kit.privacy import slots as privacy_slots
 from sandcorp_kit.privacy.models import AccessLog
-from sandcorp_kit.privacy.retention import run_policy
+from sandcorp_kit.privacy.retention import due, run_policy
 
 from inquiries.retention import INQUIRY_POLICY, SUBMIT_ATTEMPT_POLICY
 
@@ -53,6 +54,27 @@ def check_ledger_ready() -> None:
         raise LedgerNotReady("파기 원장 폴더가 마운트된 볼륨이 아니다")
 
 
+def _count(due_at: datetime, at: datetime) -> Pruned:
+    """`dry_run` — 읽기만 한다. 키트 `default_tenant()`는 기본 테넌트가 없으면 만들어 버려서(INSERT)
+    부르지 않고 조회만 한다. 테넌트가 없으면 파기 기록·접속기록도 없으니 문의·제출 시도는
+    기한이 지난 것 전부, 접속기록은 0이다."""
+    tenant = Tenant.objects.filter(slug=DEFAULT_TENANT_SLUG).first()
+    if tenant is None:
+        return Pruned(
+            INQUIRY_POLICY.model._default_manager.filter(due(INQUIRY_POLICY, due_at)).count(),
+            SUBMIT_ATTEMPT_POLICY.model._default_manager.filter(
+                due(SUBMIT_ATTEMPT_POLICY, due_at)
+            ).count(),
+            0,
+        )
+    with with_tenant(tenant):
+        return Pruned(
+            run_policy(INQUIRY_POLICY, due_at, dry_run=True),
+            run_policy(SUBMIT_ATTEMPT_POLICY, due_at, dry_run=True),
+            AccessLog.objects.filter(at__lt=at - access.retention()).count(),
+        )
+
+
 def prune(now: datetime | None = None, *, dry_run: bool = False) -> Pruned:
     """기간이 지난 문의·제출 시도·접속기록을 파기한다. `dry_run`이면 건수만 센다."""
     at = now or timezone.now()
@@ -61,14 +83,15 @@ def prune(now: datetime | None = None, *, dry_run: bool = False) -> Pruned:
     # 키트는 `기준 시각 <= at - 기간`을 기한 지남으로 본다. 규칙은 「1년이 지나면」(엄격한 `<`)이라
     # 1µs(DB 해상도) 일찍 잡아 정확히 1년 된 행은 아직 남긴다.
     due_at = at - timedelta(microseconds=1)
-    with with_tenant(default_tenant()):
-        inquiries = run_policy(INQUIRY_POLICY, due_at, dry_run=dry_run)
-        attempts = run_policy(SUBMIT_ATTEMPT_POLICY, due_at, dry_run=dry_run)
-        if dry_run:
-            logs = AccessLog.objects.filter(at__lt=at - access.retention()).count()
-        else:
-            logs = access.purge_expired(at)
-    result = Pruned(inquiries, attempts, logs)
+    if dry_run:
+        result = _count(due_at, at)
+    else:
+        with with_tenant(default_tenant()):
+            result = Pruned(
+                run_policy(INQUIRY_POLICY, due_at),
+                run_policy(SUBMIT_ATTEMPT_POLICY, due_at),
+                access.purge_expired(at),
+            )
     logger.info(
         "개인정보 파기%s: 문의 %d·제출 시도 %d·접속기록 %d",
         "(건수만)" if dry_run else "",
