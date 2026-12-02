@@ -1,6 +1,6 @@
 # 소유자 쓰기 감사
 
-소유자(대표)의 쓰기는 sandcorp-kit 감사 행(`AuditEvent`)으로 남는다(스펙 #250, 티켓 #254).
+소유자(대표)의 쓰기와 MCP 도구 호출은 sandcorp-kit 감사 행(`AuditEvent`)으로 남는다(스펙 #250, 티켓 #254·#255·#257). 이 문서는 감사의 운영 기준이고, 설계 결정은 `docs/adr/0007-sandcorp-kit-adoption.md`다.
 
 ## 무엇이 남나
 
@@ -10,9 +10,43 @@
 - 앱 안에서 `record_change`를 부르는 곳은 `services/audit.py` 하나다. admin은 `core/admin_audit.py`의
   `AuditedModelAdmin`(저장·삭제 입구를 믹스인이 소유, 하위 클래스가 입구를 고치면 import 때 `TypeError`)이,
   관리 명령·로그인 콜백은 직접 부른다.
-- 편집자(파이프라인·루틴) 쓰기는 앱 이벤트를 남기지 않는다 — 파이프라인은 `EditorCall`이 정본이다. 루틴(MCP 편집 도구)은 티켓 5(#255) 이후 키트 MCP 감사가 정본이고, 그 전에는 루틴 MCP 편집 쓰기에 감사가 없다.
-- 쓰기 경로별 이벤트와 행위자는 `backend/tests/test_kit_audit_paths.py`의 `PATH_CASES`가 정본이다. 새 쓰기 경로를
-  더하면 그 표에도 사례를 더한다.
+- 편집자(파이프라인·루틴) 쓰기는 앱 이벤트를 남기지 않는다 — 파이프라인은 `EditorCall`이, 루틴(MCP 편집 도구)은 키트가 자동으로 남기는 `mcp.tool.called` 행(아래 「MCP 도구 호출」)이 정본이다.
+- 쓰기 경로별 이벤트와 행위자는 `backend/tests/test_kit_audit_paths.py`의 `PATH_CASES`가 정본이다(아래 「쓰기 경로
+  목록」). **새 쓰기 경로를 더하면 이 표와 `PATH_CASES`에 사례를 같은 PR에서 더한다** —
+  `test_every_ledger_row_has_a_path_case`와 admin 구조 시험(`test_no_bulk_update_in_admin_actions`, `AuditedModelAdmin`의
+  import 때 `TypeError`)이 빠진 곳을 잡는다.
+
+## 이벤트 어휘
+
+- 앱 이벤트: `news.<자원>.<동작>`. 자원은 `source`·`category`·`article`·`tag`·`item`·`post`·`commentary`·`prediction`·`setting`처럼
+  모델 이름, 동작은 `create`·`update`·`delete`·`flags`·`reorder`·`enable`·`disable`·`revive`·`mark_posted`·`judge`·`save`·`clear` 같은 짧은 동사. `meta`는 `fields`(바뀐 필드 이름)와
+  건수·불리언 같은 고정 어휘 값만 받는다(`services/audit.py`가 자유 문장·긴 값을 거절한다).
+- 소유자 승격·시드·정리(이름도 `news.` 접두): `news.owner.promote`(사용자를 새로 만들었거나 staff·superuser가 켜질 때만), `news.owner.seed`(키트 신원·멤버십·
+  owner 역할을 새로 만들 때만), `news.retention.prune`(`prune_items` 실행당 하나, 바뀐 것이 있을 때만, 건수만).
+- 키트 자동: `mcp.tool.called`(MCP 도구 호출마다 하나, 아래).
+
+## 쓰기 경로 목록
+
+번호는 `PATH_CASES`의 키와 같다. 자세한 사례(요청·기대 이벤트·행위자)는 그 파일이 정본이다.
+
+| 번호 | 경로 | 남기는 것 |
+|---|---|---|
+| W1 | 소스(admin 폼·관리자 API·MCP 관리 도구) | `news.source.create`·`update`·`enable`·`disable`·`delete` |
+| W2 | 분야(같은 세 경로) | `news.category.create`·`update`·`reorder`·`delete` |
+| W3 | 기사(같은 세 경로) | `news.article.create`·`update`·`flags`, 태그 생성 `news.tag.create` |
+| W4 | 기사 삭제(admin) | `news.article.delete` |
+| W5 | 포스트·분석(admin) | `news.post.mark_posted`·`news.commentary.update` |
+| W6 | 예측 판정(admin·API·MCP) | `news.prediction.judge`·`update` |
+| W7 | 운영 설정(admin 화면) | `news.setting.save`·`clear`(이름만, 값 없음) |
+| W8 | admin 직접 쓰기(폼 저장·삭제·`list_editable`·인라인) | 모델별 이벤트 |
+| W9 | admin 일괄 액션(`disable_sources`·`revive_filtered`·`mark_posted`·예측 판정·`delete_selected`) | 서비스 이벤트(`news.source.disable`·`news.item.revive` 등), 액션은 한 트랜잭션 |
+| W10 | 로그인 콜백 | `news.owner.promote` |
+| W11 | 권한 부여 시드(`post_migrate`·`seed_kit_owner`·첫 Bearer·로그인) | `news.owner.seed` |
+| W12 | `User`·`Group` admin | 등록을 지워 쓰기 입구가 없다(404) |
+| W13 | `prune_items` | `news.retention.prune` |
+| W14·W15 | 자동 작업(수집·경보·재전송·편집 실행)·확인 명령 | 이벤트 없음 — 각자 자기 표(`EditorCall`·`Alert`·`Inquiry` 등)가 기록 |
+| W16 | 공개 경로 쓰기(조회·클릭·문의) | 이벤트 없음 — `ArticleView`·`OutboundClick`·`Inquiry` |
+| W17 | 키트 읽기 전용 등록(admin의 `kit_*` 모델) | 이벤트 없음 — 읽기 전용 |
 
 ## 행위자
 
@@ -24,8 +58,9 @@
 | 로그인 콜백·첫 Bearer의 시드 | `web`/`api`/`mcp` | 토큰 `sub` | 토큰 `sub` |
 | `prune_items`·`seed_kit_owner` | `cli` | `foresight:<명령>` | 같음 |
 
-같은 소유자라도 `actor_sub`는 경로마다 다르다. 같은 사람인지는 `actor_display`로 본다.
-`anonymous`가 소유자 쓰기 이벤트에 나오면 결함이다.
+같은 소유자라도 `actor_sub`는 경로마다 다르다 — admin(`web`)은 Django 사용자 pk, 관리자 API·MCP(`api`·`mcp`)는 토큰 `sub`
+(= `AUTH_OWNER_SUB`)다. **같은 사람인지는 `actor_display`(사용자 이름)로 본다.** 조회 예:
+`actor_display=<소유자 이름>`으로 거르면 세 경로의 행이 한꺼번에 나온다. `anonymous`가 소유자 쓰기 이벤트에 나오면 결함이다.
 
 ## IP 한계
 
@@ -35,6 +70,31 @@
   두고 `X-Forwarded-For`는 문의 제한(`core/public.py`)만 따로 읽는다. 소유자 1인 사이트라 감사에 접속자 IP가 꼭
   필요하지는 않아 그대로 두었다. 필요해지면 프록시 주소만 믿는 복원 미들웨어를 `AuditMiddleware` 앞에 두고 시험으로
   고정한다.
+
+## MCP 도구 호출(`mcp.tool.called`)
+
+- 키트 mcp가 도구 호출마다 감사 행 하나를 자동으로 남긴다(`target_type=kit_mcp.tool`, `target_id`=도구 이름,
+  `meta`: `tool`·`args`·`outcome`(`ok`·`tool_error`·`denied`·`invalid_args`·`internal_error`)·`ms`·`error`). 행위자는 토큰 소유자
+  (`via=mcp`, `actor_sub`=토큰 `sub`)다. 쓰기 관리 도구는 이 행에 더해 서비스 이벤트(`news.*`)도 하나 남긴다(둘 다
+  `via=mcp`, 같은 `actor_display`). 편집자 도구는 이 행만 남는다.
+- **`meta.args`에는 본문이 없어야 한다.** `SANDCORP_KIT["MCP"]["AUDIT_ARGS"]`(`config/settings.py`)가 도구마다 값을 남길 인자
+  (id·플래그·건수·slug·채널 같은 식별자)를 정하고 나머지는 `{"len": n}`이다. 설정하지 않은 도구는 키트 기본(인자 전체 저장)이라
+  **도구를 더하면 `AUDIT_ARGS`에도 반드시 적는다** — `"*": []`는 깜빡했을 때의 안전망이고
+  `test_audit_args_cover_every_tool`·`test_audit_args_keep_only_identifiers`·`test_mcp_audit_has_no_content`가 막는다.
+  입력 검증에 떨어진 호출은 인자 값을 전부 `***`로 가린다.
+- 읽기 도구(`list_*`·`read_item`·`whoami`) 성공 호출도 기본으로 행을 남긴다(`AUDIT_READ_TOOLS="all"`). 편집 슬롯(하루 3번)
+  한 번에 도구를 수십~백 번 부르므로 하루 수백 행이다. 줄이려면 `"off"`(성공 읽기 호출 없음)나 0~1 비율(샘플링)을 쓴다 —
+  쓰기 호출·실패·인자 거부는 어느 설정에서도 남는다.
+
+## 감사 행 보존·정리
+
+- 정리 명령은 아직 없다. 키트 해시 사슬은 끄고(`HASH_CHAIN=False`) 있어 행을 지워도 검증이 깨지지 않지만, 이 사이트에는 감사 행을
+  지우는 코드가 없다. 하루 수백 행이면 1년에 수만 행(MySQL에서 수십 MB 이하)이라 기본은 **무기한 보존**이다.
+- 기준: 쓰기·오류·거부 행(`mcp.tool.called`의 `outcome != ok` 포함)과 `news.*`·`owner.*`는 지우지 않는다. 읽기 도구의 성공 행만
+  정리 대상이 될 수 있다 — 보존 일수는 **90일**로 정하고, 읽기 호출 행이 100만을 넘거나 1년이 지나 부담이 되면
+  (`AuditEvent.objects.filter(action="mcp.tool.called", result="ok", meta__outcome="ok", ...)`로 읽기 도구만 골라) `prune_items`에
+  한 단계로 더한다(`news.retention.prune` 이벤트에 건수만 남기는 같은 방식, 시험 포함). 그 전에 `AUDIT_READ_TOOLS`를 낮추는 것이 더 싸다.
+- 정리를 구현하기 전까지 이 절이 기준이다. 구현은 별도 이슈다.
 
 ## 키트 미들웨어의 부수 효과
 
@@ -46,8 +106,42 @@
 - 유효 Bearer 요청은 시드 상태를 읽기만 확인한다(`seeded_membership`) — 이미 시드됐으면 INSERT·UPDATE·행 잠금이
   없다.
 
+## 세션 쿠키·`kit_auth.W005`
+
+- `SESSION_COOKIE_SECURE = not DEBUG`(`config/settings.py`) — 운영은 프록시 뒤 https라 `Secure`가 켜지고 로컬 `DJANGO_DEBUG=1`(http)은
+  꺼진다. 키트 점검 `kit_auth.W001`을 풀려고 켰다. 운영 소유자의 세션 쿠키는 이미 https로만 오가므로 재로그인은 필요 없다.
+- `kit_auth.W005`(`CredentialBoundary`를 CSRF 앞에 두라)는 `SILENCED_SYSTEM_CHECKS`로 유예 중이다. 그 미들웨어는 세션 쿠키와
+  Bearer를 함께 보낸 요청을 400으로 막는 동작 변화라 1차에 넣지 않았다. **해제 시점**: 토큰 검증을 키트로 옮기는 티켓 6(#256)이
+  `CredentialBoundary`를 넣으며 이 유예를 지우고, 티켓 8(#258)이 목록 자체를 지운다. `tests/test_kit_install.py::test_only_w005_is_silenced`가
+  남은 경고가 W005 하나뿐임을 고정한다.
+
+## 키트 올릴 때(0.2.0 이후)
+
+- 키트는 `django-vX.Y.Z` 태그로 올린다(`pyproject`의 `[tool.uv.sources]` 태그 + `uv lock`, PR 하나). 올리기 전에 키트 CHANGELOG의
+  「올릴 때」와 새 마이그레이션·기동 검사 번호를 읽는다. 0.2.0의 `kit_auth.0006`은 MySQL에서 `ALTER TABLE … MODIFY` 네 문장이며
+  복사 동안 그 표의 쓰기가 막힌다(행 수에 비례 — 이 사이트는 소유자 한 줄이라 순간). 중간 실패는 다시 `migrate`하면 같은 결과다.
+- 0.2.0이 더한 설정(이 사이트가 쓰는 것): `MCP["AUDIT_ARGS"]`·`MCP["AUDIT_READ_TOOLS"]`(위), `AUTH["PROTECTED_PATHS"]`·`TRUSTED_ISSUERS[i]["scope_map"]`
+  (둘 다 2차 #256이 쓴다 — 지금은 설정하지 않아 동작이 같다).
+
+## 2차(토큰 검증을 키트로 옮김) 운용
+
+아직 일어나지 않았다(#256·#258). 여기에는 지금까지 정해진 운용 원칙만 적고, 두 티켓이 병합된 뒤 이 절을 실제 값으로 갱신한다
+(후속 이슈로 남겼다).
+
+- **스위치**: 요청 처리 중 전환이 아니라 설정 묶음(키트 `AUTH["MODES"]`·`TRUSTED_ISSUERS`·`PROTECTED_PATHS`·`scope_map`)을 바꾸고
+  web·scheduler를 재시작한다. 켜는 쪽(on)과 끄는 쪽(off, authkit)이 같은 인증 경계(`/mcp`는 평면 `editor` 필수, `/api/admin/*`·`/mcp`는
+  검증된 Bearer 없는 세션 요청 거절)를 지킨다.
+- **롤백**: 설정 묶음을 off로 되돌리고 재시작한다(키트 표는 남겨도 무해). 코드를 되돌려야 하면 main에 revert PR, 급하면 Jenkins
+  `ROLLBACK_SHA`로 이미 게시된 이미지만 배포한다.
+- **티켓 8(#258, authkit 제거) 이후 스위치 운용 종료 절차**: on이 안정된 것을 확인한 뒤 ① off 설정 묶음·어댑터·`kit_switch`를 지우고
+  ② `SILENCED_SYSTEM_CHECKS`를 비우고 ③ authkit 의존·시험 도구를 지운 다음 ④ 이 절과 `CLAUDE.md`의 「인증」을 한 번에 고친다.
+  그때부터 롤백은 코드 되돌리기뿐이다.
+
 ## 배포 뒤 확인
 
 - 홈 쿼리 수(`test_home_query_count_unchanged`, 11개 이하)와 `GET /api/health`가 200.
 - 소유자가 admin에서 소스 하나를 고치면 `kit_audit_auditevent`에 행이 생긴다(`action=news.source.update`,
   `via=web`, `meta.fields`에 바뀐 칸 이름만).
+- MCP 한 번(`whoami`)을 부르면 `action=mcp.tool.called`·`via=mcp`·`meta.args={}` 행이 생기고, `update_article` 같은 본문 있는 도구를
+  부른 행의 `meta.args`에 제목·요약 문자열이 없다(길이만).
+- 운영 `whoami`가 평면 스코프(`admin`·`editor`)와 원본 `expires_at`을 돌려준다.
