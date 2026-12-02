@@ -116,10 +116,18 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
       - name: 빌드 도구(mysqlclient)와 uv
+        # 실행기 이미지에 mysqlclient.pc가 이미 있으면 apt를 건너뛴다(apt-get update만 5초). 없으면 설치하고, 오래된 색인이면 update 뒤 다시 한다.
+        # apt와 pip는 서로 기다릴 일이 없어 겹쳐 돌린다.
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends pkg-config default-libmysqlclient-dev
-          python -m pip install "uv==${UV_VERSION}"
+          (
+            if ! pkg-config --exists mysqlclient; then
+              sudo apt-get install -y --no-install-recommends pkg-config default-libmysqlclient-dev \
+                || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends pkg-config default-libmysqlclient-dev; }
+            fi
+          ) &
+          apt_pid=$!
+          python -m pip install --disable-pip-version-check "uv==${UV_VERSION}"
+          wait "$apt_pid"
       - name: uv 캐시 복원
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
