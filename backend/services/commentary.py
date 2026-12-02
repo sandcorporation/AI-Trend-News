@@ -18,6 +18,7 @@ from core.korean import josa
 from services import articles, claim_dates
 from services import predictions as predictions_svc
 from services.articles import Actor
+from services.audit import audit_owner_write
 
 MAX_TEXT_LENGTH = 900  # 배경·의미·전망 각각. 문단은 빈 줄(\n\n)로 나눈다(#60)
 MAX_OPINION_LENGTH = 240
@@ -229,6 +230,7 @@ def upsert_commentary(
     if existing is None:
         created = Commentary.objects.create(article=article, **fields)
         predictions_svc.sync_predictions(created)
+        audit_owner_write(actor, "commentary.upsert", "commentary", created.pk, fields=fields)
         return created
     if existing.hidden and actor is Actor.EDITOR:
         raise CommentaryHidden(
@@ -238,6 +240,7 @@ def upsert_commentary(
         setattr(existing, name, value)
     existing.save()
     predictions_svc.sync_predictions(existing)
+    audit_owner_write(actor, "commentary.upsert", "commentary", existing.pk, fields=fields)
     return existing
 
 

@@ -1,5 +1,5 @@
 """리소스 서버 HTTP 경계: 보호된 엔드포인트의 401/403/200, 보호 리소스 메타데이터.
-DB 없이 돈다(django_db 없음)."""
+유효한 토큰은 요청 브리지(#253)가 소유자 사용자·멤버십을 시드하므로 DB를 쓴다."""
 
 import pytest
 from django.test import Client, override_settings
@@ -7,7 +7,7 @@ from sandcorp_authkit.testing import FixedClock, SigningKey
 
 from tests.conftest import Signer
 
-pytestmark = pytest.mark.urls("tests.auth_urls")
+pytestmark = [pytest.mark.urls("tests.auth_urls"), pytest.mark.django_db]
 
 META = "https://news.sandcorp.co.kr/.well-known/oauth-protected-resource"
 NO_TOKEN = f'Bearer resource_metadata="{META}"'

@@ -11,6 +11,7 @@ from django.utils import timezone
 from posts.models import Post
 from services import articles
 from services.articles import Actor
+from services.audit import audit_owner_write
 
 MAX_TEXT_LENGTH = 500
 
@@ -74,11 +75,14 @@ def upsert_post_draft(actor: Actor, article_id: int, channel: str, text: str) ->
 
     existing = Post.objects.select_for_update().filter(article=article, channel=channel).first()
     if existing is None:
-        return Post.objects.create(article=article, channel=channel, text=text)
+        post = Post.objects.create(article=article, channel=channel, text=text)
+        audit_owner_write(actor, "post.upsert", "post", post.pk, fields=["text"])
+        return post
     if existing.status == Post.Status.POSTED and actor is not Actor.OWNER:
         raise PostAlreadyPosted(f"이미 올린 포스트라 고칠 수 없습니다: {existing.pk}")
     existing.text = text
     existing.save(update_fields=["text", "updated_at"])
+    audit_owner_write(actor, "post.upsert", "post", existing.pk, fields=["text"])
     return existing
 
 
@@ -95,4 +99,5 @@ def mark_post_posted(actor: Actor, post_id: int) -> Post:
         post.status = Post.Status.POSTED
         post.posted_at = timezone.now()
         post.save(update_fields=["status", "posted_at", "updated_at"])
+        audit_owner_write(actor, "post.mark_posted", "post", post.pk)
     return post

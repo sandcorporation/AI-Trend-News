@@ -20,6 +20,7 @@ from articles.models import (
     Prediction,
     Tag,
 )
+from core.admin_audit import AuditedModelAdmin
 from services import articles as svc
 from services import commentary as commentary_svc
 from services import outbound
@@ -142,7 +143,7 @@ class CategoryForm(ModelForm):  # type: ignore[type-arg]  # 런타임에 제네�
 
 
 @admin.register(Article)
-class ArticleAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class ArticleAdmin(AuditedModelAdmin):
     form = ArticleForm
     list_display = (
         "title",
@@ -184,8 +185,9 @@ class ArticleAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 
         return getattr(obj, "views_7d_sum", None) or 0
 
     inlines = [ArticleItemInline, CommentaryInline]
+    audit_delete_via_service = True  # `svc.delete_article`이 `article.delete`를 남긴다
 
-    def save_model(
+    def perform_save(
         self,
         request: HttpRequest,
         obj: Article,
@@ -218,14 +220,14 @@ class ArticleAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 
         svc.set_flags(svc.Actor.OWNER, obj.pk, published=published, featured=featured)
         obj.refresh_from_db()
 
-    def save_formset(
+    def after_save_formset(
         self,
         request: HttpRequest,
         form: ModelForm,  # type: ignore[type-arg]
         formset: BaseModelFormSet,  # type: ignore[type-arg]
         change: bool,
     ) -> None:
-        super().save_formset(request, form, formset, change)
+        # 파생 `Prediction` 행은 따로 기록하지 않는다 — `commentary.update`의 `predictions`가 정본.
         if formset.model is not Commentary:
             return
         saved = [
@@ -235,13 +237,16 @@ class ArticleAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 
         for commentary in saved:
             predictions_svc.sync_predictions(commentary)
 
-    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[Article]) -> None:
-        for article in queryset:
-            article.delete()
+    def perform_delete(self, request: HttpRequest, obj: Article) -> None:
+        svc.delete_article(obj.pk)
+
+    def perform_delete_queryset(self, request: HttpRequest, queryset: QuerySet[Article]) -> None:
+        for pk in list(queryset.values_list("pk", flat=True)):
+            svc.delete_article(pk)
 
 
 @admin.register(Category)
-class CategoryAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class CategoryAdmin(AuditedModelAdmin):
     form = CategoryForm
     list_display = ("name", "slug", "order")
     list_editable = ("order",)
@@ -251,15 +256,16 @@ class CategoryAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에
         return ", ".join(a.slug for a in obj.old_slugs.all()) or "-"
 
     readonly_fields = ("old_slugs",)
+    audit_delete_via_service = True  # `svc.delete_category`가 `category.delete`를 남긴다
 
-    def delete_model(self, request: HttpRequest, obj: Category) -> None:
+    def perform_delete(self, request: HttpRequest, obj: Category) -> None:
         svc.delete_category(obj.slug, confirm=True)
 
-    def delete_queryset(self, request: HttpRequest, queryset: QuerySet[Category]) -> None:
+    def perform_delete_queryset(self, request: HttpRequest, queryset: QuerySet[Category]) -> None:
         for category in queryset:
             svc.delete_category(category.slug, confirm=True)
 
-    def save_model(
+    def perform_save(
         self,
         request: HttpRequest,
         obj: Category,
@@ -274,16 +280,16 @@ class CategoryAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에
                 new = obj.slug
                 obj.slug = old
                 svc.record_slug_change(obj, new)
-        super().save_model(request, obj, form, change)
+        super().perform_save(request, obj, form, change)
 
 
 @admin.register(Tag)
-class TagAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class TagAdmin(AuditedModelAdmin):
     search_fields = ("name",)
 
 
 @admin.register(OutboundClick)
-class OutboundClickAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class OutboundClickAdmin(AuditedModelAdmin):
     """유입 링크 클릭. 위에 기간(오늘·7일·30일)별 위치·기사 집계를 보인다. 기록은 읽기 전용."""
 
     change_list_template = "admin/articles/outboundclick/change_list.html"
@@ -304,7 +310,7 @@ class OutboundClickAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타�
 
 
 @admin.register(Prediction)
-class PredictionAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class PredictionAdmin(AuditedModelAdmin):
     """대표가 예측의 결과를 매긴다(#52). 문구는 편집자가 쓰므로 결과·메모만 고친다."""
 
     list_display = ("claim", "article_title", "due_date", "verdict", "judged_at")
@@ -325,7 +331,7 @@ class PredictionAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임�
     def has_add_permission(self, request: HttpRequest) -> bool:
         return False
 
-    def save_model(
+    def perform_save(
         self,
         request: HttpRequest,
         obj: Prediction,

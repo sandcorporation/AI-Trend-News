@@ -9,6 +9,7 @@ from django.urls import URLPattern, path, reverse
 from django.utils import timezone
 from django.utils.html import format_html
 
+from core.admin_audit import AuditedModelAdmin
 from editor.models import Alert, EditorCall, EditorRun
 from services import runtime_settings
 from services.editor_budget import month_cost
@@ -75,7 +76,7 @@ class EditorCallInline(admin.StackedInline):  # type: ignore[type-arg]  # 런타
 
 
 @admin.register(EditorRun)
-class EditorRunAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class EditorRunAdmin(AuditedModelAdmin):
     """읽기 전용: 루틴 실행은 편집자가 MCP로, 파이프라인 실행은 `run_editor`가 만든다.
 
     목록 머리에 이번 달 편집 호출 추정 비용 합계를 보인다.
@@ -179,7 +180,7 @@ class EditorRunAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임�
 
 
 @admin.register(Alert)
-class AlertAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class AlertAdmin(AuditedModelAdmin):
     """읽기 전용: 경보 상태는 점검 명령이 관리한다."""
 
     list_display = ("kind", "target", "active", "last_sent_at")

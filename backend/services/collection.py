@@ -11,6 +11,7 @@ from adapters.fetch import Fetcher, FetchError, get_fetcher
 from adapters.sources import ADAPTERS, find_og_image
 from collection.models import Item, SeenUrl, Source
 from services import collect_ai_filter, runtime_settings
+from services.audit import audit_write
 from services.filter_rules import filter_reason, validate_filter_rules
 from services.urls import normalize_url, url_hash
 
@@ -144,3 +145,14 @@ def list_pending_items(
     start = (page - 1) * page_size
     items = list(qs.order_by("-collected_at", "-id")[start : start + page_size])
     return PendingPage(items=items, total=qs.count(), page=page, page_size=page_size)
+
+
+@transaction.atomic
+def revive_item(item_id: int) -> bool:
+    """걸러낸 수집물을 미처리로 되살린다(admin 「되살리기」). 걸러낸 것이 아니면 False."""
+    revived = Item.objects.filter(pk=item_id, status=Item.Status.FILTERED).update(
+        status=Item.Status.PENDING, filter_reason=""
+    )
+    if revived:
+        audit_write("item.revive", "item", item_id)
+    return bool(revived)

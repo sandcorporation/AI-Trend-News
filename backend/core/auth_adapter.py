@@ -10,10 +10,12 @@ admin 로그인 뷰(대표 계정 찾기·세션)만 둔다. 규칙 원본: sand
 - 일반 Django 뷰: `@require_editor` — 뷰가 `(request, token)`을 받는다.
 """
 
+import functools
 import logging
+from collections.abc import Callable
 from datetime import datetime
 from functools import cache
-from typing import Literal, get_args
+from typing import Concatenate, Literal, get_args
 
 from django.conf import settings
 from django.contrib.auth import get_user_model, login
@@ -24,7 +26,6 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET
 from sandcorp_authkit.django import (
     AuthNotConfigured,
-    BearerAuth,
     BearerConfig,
     install_bearer_errors,
     metadata_response,
@@ -41,7 +42,9 @@ from sandcorp_authkit.login import (
 from sandcorp_authkit.tokens import AccessToken, JwksCache, http_jwks_fetcher, owner_only
 
 from adapters.clock import get_clock
-from core.kit_seed import seed_owner
+from core.kit_bridge import BridgedBearerAuth, bind_request
+from core.kit_seed import seed_owner, seeding_as
+from services.audit import audit_write
 
 __all__ = [
     "SCOPES",
@@ -107,13 +110,26 @@ def login_config() -> LoginConfig:
     )
 
 
-def scope_auth(scope: Scope) -> BearerAuth:
-    """ninja `auth=`용. 통과하면 `request.auth`가 `AccessToken`."""
-    return BearerAuth(scope, config=bearer_config)
+def scope_auth(scope: Scope) -> BridgedBearerAuth:
+    """ninja `auth=`용. `request.auth`는 authkit `AccessToken`이고 키트 `Principal`도 붙는다."""
+    return BridgedBearerAuth(scope, config=bearer_config)
 
 
-# 일반 Django 뷰용(MCP): 뷰는 `view(request, token, …)`로 불린다.
-require_editor = require_bearer("editor", config=bearer_config)
+_require_editor = require_bearer("editor", config=bearer_config)
+
+
+def require_editor[**P, R: HttpResponse](
+    view: Callable[Concatenate[HttpRequest, AccessToken, P], R],
+) -> Callable[Concatenate[HttpRequest, P], HttpResponse]:
+    """일반 Django 뷰용(MCP): 뷰는 `view(request, token, …)`로 불린다. 검증을 통과하면
+    키트 `Principal`을 붙인 뒤(`via="mcp"`) 뷰를 부른다."""
+
+    @functools.wraps(view)
+    def bound(request: HttpRequest, token: AccessToken, /, *args: P.args, **kwargs: P.kwargs) -> R:
+        bind_request(request, token, via="mcp")
+        return view(request, token, *args, **kwargs)
+
+    return _require_editor(bound)
 
 
 def protected_resource_metadata(request: HttpRequest) -> HttpResponse:
@@ -178,21 +194,37 @@ def login_callback(request: HttpRequest) -> HttpResponse:
         return _deny(exc.reason)
 
     user_model = get_user_model()
-    owner, created = user_model.objects.get_or_create(username=result.access.sub)
-    if created:
-        owner.set_unusable_password()
-    elif not owner.is_active:
-        return _deny("owner account is deactivated")  # 비활성 대표는 로그인으로 되살리지 않는다
-    if created or not (owner.is_staff and owner.is_superuser):
-        owner.is_active = owner.is_staff = owner.is_superuser = True
-        owner.save()
-    # 키트 신원·멤버십(멱등). 비활성 거절은 위에서 이미 끝났다. 1차에서는 시드 실패가
-    # 검증된 로그인을 막지 않는다 — savepoint로 시드만 되돌리고 로그를 남기면
-    # post_migrate·`seed_kit_owner`가 복구한다.
-    try:
-        with transaction.atomic():
-            seed_owner(user_created=created)
-    except Exception:
-        logger.exception("kit owner seed failed at login; run `manage.py seed_kit_owner`")
+    # 로그인 콜백은 `login()` 전이라 세션 주체가 없다 — 사용자 생성·승격·시드를 한 `seeding_as`
+    # 블록(행위자 = 토큰 주체, `via=web`)에 둬서 감사 행위자가 `anonymous`가 되지 않게 한다.
+    # 사용자 생성·승격·`owner.promote` 감사는 한 트랜잭션이다 — 감사가 실패하면 승격도 되돌린다.
+    with (
+        seeding_as(sub=result.access.sub, client_id=result.access.client_id, via="web"),
+        transaction.atomic(),
+    ):
+        owner, created = user_model.objects.get_or_create(username=result.access.sub)
+        if created:
+            owner.set_unusable_password()
+        elif not owner.is_active:
+            return _deny("owner account is deactivated")  # 비활성 대표는 로그인으로 되살리지 않는다
+        if created or not (owner.is_staff and owner.is_superuser):
+            # 만들었거나 권한이 바뀐 때만 `owner.promote`(평소 재로그인은 이벤트 없음).
+            promoted = [
+                name
+                for name in ("is_active", "is_staff", "is_superuser")
+                if not getattr(owner, name)
+            ]
+            owner.is_active = owner.is_staff = owner.is_superuser = True
+            owner.save()
+            audit_write(
+                "owner.promote", "user", owner.pk, fields=promoted, meta={"created": created}
+            )
+        # 키트 신원·멤버십(멱등). 비활성 거절은 위에서 이미 끝났다. 1차에서는 시드 실패가
+        # 검증된 로그인을 막지 않는다 — savepoint로 시드만 되돌리고 로그를 남기면
+        # post_migrate·`seed_kit_owner`가 복구한다.
+        try:
+            with transaction.atomic():
+                seed_owner(user_created=created)
+        except Exception:
+            logger.exception("kit owner seed failed at login; run `manage.py seed_kit_owner`")
     login(request, owner, backend="django.contrib.auth.backends.ModelBackend")
     return HttpResponseRedirect(_safe_next(request, result.extra.get("next")))

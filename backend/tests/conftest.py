@@ -10,10 +10,19 @@ import time
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
-from django.test import override_settings
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.test import Client, override_settings
 from sandcorp_authkit.testing import FakeJwks, FakeTokenEndpoint, FixedClock
+from sandcorp_kit.audit.security import separate_writes
+from sandcorp_kit.audit.testing import forget_committed_security_log
+from sandcorp_kit.auth.outbound import use_network
+from sandcorp_kit.auth.testing import FakeIssuer
+from sandcorp_kit.core.clock import use_clock
+from sandcorp_kit.core.models import Membership
 
 from adapters.anthropic import FakeLlm, set_llm
 from adapters.clock import get_clock, set_clock, set_sleeper
@@ -131,6 +140,58 @@ def fake_auth_server(
     )
     monkeypatch.setattr(auth_adapter, "token_transport", lambda: server)
     return server
+
+
+# --- sandcorp-kit(#250): 기존 authkit 픽스처는 그대로 두고 옆에 더한다 ---
+
+
+@pytest.fixture
+def kit_clock(frozen_clock: FixedClock) -> Iterator[FixedClock]:
+    """키트가 읽는 시계(`sandcorp_kit.core.clock`)에 같은 고정 시계를 꽂는다(autouse 아님)."""
+    with use_clock(frozen_clock):
+        yield frozen_clock
+
+
+@pytest.fixture
+def owner_membership(db: None) -> tuple[object, Membership]:
+    """`seed_owner()`로 만든 소유자 사용자와 기본 테넌트의 owner 멤버십."""
+    from core.kit_seed import seed_owner
+
+    user = get_user_model().objects.create_user(OWNER, password="pw")
+    seed_owner(user_created=True)
+    return user, Membership.objects.get(user=user)
+
+
+@pytest.fixture
+def owner_client(client: Client, owner_membership: tuple[Any, Membership]) -> Client:
+    """admin에 로그인한 소유자(staff·superuser, 세션). 감사 행위자: `via=web`·`sub=str(pk)`."""
+    user, _ = owner_membership
+    user.is_staff = user.is_superuser = True
+    user.save()
+    client.force_login(user)
+    return client
+
+
+@pytest.fixture
+def kit_issuer() -> Iterator[FakeIssuer]:
+    """2차용: 키트 검증 경로의 가짜 발급자. 키트의 바깥 호출이 이 가짜 네트워크로만 나간다."""
+    issuer = FakeIssuer(
+        settings.AUTH_ISSUER,
+        f"{settings.AUTH_ISSUER}/.well-known/jwks.json",
+        audience=NEWS_RESOURCE,
+    )
+    with use_network(issuer.network):
+        yield issuer
+
+
+@pytest.fixture(autouse=True)
+def forget_committed_security_log_after() -> Iterator[None]:
+    """키트 `record_security`는 별도 연결로 바로 커밋해 시험 롤백에 안 지워진다 — 그런 쓰기가 있었던
+    시험만 뒤에 지운다(쓰기 횟수 `separate_writes`로 알아낸다 — 쓰지 않은 시험은 DB도 안 만진다)."""
+    before = separate_writes()
+    yield
+    if separate_writes() != before:
+        forget_committed_security_log()
 
 
 @pytest.fixture(autouse=True)

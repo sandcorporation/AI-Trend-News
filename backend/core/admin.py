@@ -4,16 +4,23 @@
 """
 
 from django.contrib import admin, messages
+from django.contrib.auth.models import Group, User
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.template.response import TemplateResponse
 from django.urls import URLPattern, path, reverse
 
 from adapters.anthropic import check_key
+from core.admin_audit import AuditedModelAdmin
 from core.models import RuntimeSetting, RuntimeSettingChange
 from services import runtime_settings
 
 HISTORY_LIMIT = 30
+
+# 사용자는 sandcorp-auth 로그인이 만들고 권한은 키트 `RoleAssignment`가 정본이며 비밀번호는 쓰지
+# 않는다(`set_unusable_password`). 고칠 일이 없는 입구를 감사로 덮지 않고 닫는다(#250 W12).
+admin.site.unregister(User)
+admin.site.unregister(Group)
 
 
 def _is_owner(request: HttpRequest) -> bool:
@@ -22,7 +29,7 @@ def _is_owner(request: HttpRequest) -> bool:
 
 
 @admin.register(RuntimeSetting)
-class RuntimeSettingAdmin(admin.ModelAdmin):  # type: ignore[type-arg]  # 런타임에 제네릭 아님
+class RuntimeSettingAdmin(AuditedModelAdmin):
     def has_module_permission(self, request: HttpRequest) -> bool:
         return _is_owner(request)
 
