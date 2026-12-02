@@ -9,7 +9,8 @@ class Inquiry(models.Model):
     개인정보라 로그에 내용·연락처를 남기지 않는다.
 
     이름·연락처는 봉인 열(`name_enc`·`contact_enc`, 키트 필드 암호화)에만 둔다(#274·#276). 옛 평문
-    열 `name`·`contact`는 마이그레이션 0005가 지웠다. 읽을 때는 `name_value`·`contact_value`를 쓴다.
+    열 `name`·`contact`는 마이그레이션 0005가 상태에서 걷었다(DB 열은 `DEFAULT ''`로 남고 2b가
+    지운다). 읽을 때는 `name_value`·`contact_value`를 쓴다.
     """
 
     class Kind(models.TextChoices):
