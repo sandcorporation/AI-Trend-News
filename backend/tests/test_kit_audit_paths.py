@@ -823,7 +823,9 @@ def an_alert(c: Ctx) -> None:
 
 
 def an_inquiry(c: Ctx) -> None:
-    c.data["row"] = Inquiry.objects.create(name="이름", contact="a@example.com", message="내용")
+    c.data["row"] = Inquiry.objects.create(
+        name_enc="이름", contact_enc="a@example.com", message="내용"
+    )
 
 
 def an_editor_run(c: Ctx) -> None:

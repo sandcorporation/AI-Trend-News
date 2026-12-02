@@ -24,9 +24,7 @@ def logs() -> list[AccessLog]:
 
 
 def make_inquiry() -> Inquiry:
-    return Inquiry.objects.create(
-        name_enc=SECRET[0], contact_enc=SECRET[1], name=SECRET[0], contact=SECRET[1], message="m"
-    )
+    return Inquiry.objects.create(name_enc=SECRET[0], contact_enc=SECRET[1], message="m")
 
 
 def test_detail_view_records_who_looked_without_any_value(owner_client: Client) -> None:
