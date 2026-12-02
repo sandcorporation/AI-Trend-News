@@ -62,7 +62,9 @@ def ledger_lines(ledger_dir: Path) -> list[dict[str, Any]]:
 
 
 def inquiry(created_at: datetime, status: str = "pending") -> Inquiry:
-    row = Inquiry.objects.create(name="이름", contact="a@example.com", message="x", status=status)
+    row = Inquiry.objects.create(
+        name_enc="이름", contact_enc="a@example.com", message="x", status=status
+    )
     Inquiry.objects.filter(pk=row.pk).update(created_at=created_at)
     return row
 

@@ -67,7 +67,7 @@
 
 `Inquiry.name_enc`·`contact_enc`는 키트 `EncryptedField`(AES-256-GCM, 값 모양 `enc1:<kid>:…`)를 확장한
 `inquiries.fields.TolerantEncryptedField`다. 연관 데이터(AAD)가 `<앱>.<모델>.<필드 이름>`이라 **필드 이름을 바꾸면
-기존 봉인 값이 열리지 않는다** — 이름을 바꾸지 않는다(후속에서 평문 열 `name`·`contact`만 지운다).
+기존 봉인 값이 열리지 않는다** — 이름을 바꾸지 않는다(평문 열 `name`·`contact`는 `0005`가 지웠다).
 
 ### 키
 
@@ -102,15 +102,26 @@ env 두 개(운영 `.env`에만, 값은 저장소·로그·이슈에 남기지 �
 | `0003_seal_existing_name_contact` (**데이터**) | 평문 열 → 봉인 열 복사(저장 직후 다시 읽어 대조). 평문 열은 **그대로 둔다** | `RunPython.noop` — 평문이 남아 있어 잃는 것이 없다 |
 | 코드(배포 1, #276) | 새 행은 봉인 열에만 쓴다(`INQUIRY_PLAINTEXT_MIRROR`와 평문 쓰기·읽기 경로를 코드째 걷었다). 읽기는 봉인 열만 | 이전 배포로 되돌리면 옛 코드가 평문 열도 다시 쓴다(열은 남아 있다) |
 | `0004_clear_plaintext_name_contact` (**데이터**, 배포 1) | 평문 열 `name`·`contact`의 값을 빈 값으로 비운다. 평문이 있는데 봉인 열이 비었거나 풀 수 없거나 평문과 다른 행이 하나라도 있으면 아무 것도 비우지 않고 멈춘다(마이그레이션 전체 롤백). **선행 조건(staging→main 병합 전): 키 백업 확인 + 운영 `kit_privacy keys`로 봉인 안 된 행 0건** — 0004부터 봉인 값이 유일한 원본이다 | `RunPython.noop` — 비운 평문은 복원하지 않는다. 되돌리기 전에 봉인 열이 있는지 `kit_privacy keys`로 본다(봉인 열은 그대로) |
-| 열 삭제(배포 2, 후속 PR) | `name`·`contact` 열과 모델 필드 삭제. 지우기라 expand/contract의 contract 쪽이다 — 마이그레이션 파일에 `# sandcorp: destructive-ok — <이유>`를 적는다. **같은 파일에서 `RemoveField` 앞에 `RunPython`을 둔다**: 남은 평문을 다시 검사하고(`clear_plaintext`) 봉인 안 된 행이 있으면 멈추고, 없으면 비운다 — `0004`는 한 번만 돌기 때문이다 | 열을 다시 만들 수 있지만 값은 없다(봉인 열에서 읽는다) |
+| `0005_remove_plaintext_name_contact` (배포 2, #276 — contract) | 같은 파일에서 ① `RunPython`이 남은 평문을 다시 검사하고(`clear_plaintext`, 이력 모델로 읽음 — `0004`는 한 번만 돌아 이미지 교체 전·롤백 뒤 옛 이미지가 쓴 행이 남을 수 있다) 봉인 안 됐거나 봉인 값과 다른 행이 있으면 아무 것도 지우지 않고 멈춘다 ② 그 뒤 `RemoveField` `name`·`contact`. 파일에 `# sandcorp: destructive-ok — <이유>`. MySQL DDL은 트랜잭션이 아니라 ①이 실패하면 ②는 시작하지 않는다. **병합 전 운영 DB를 덤프한다**(아래) | `RunPython`은 noop, `RemoveField`는 빈 값으로 열을 다시 만든다 — **열은 돌아와도 값은 돌아오지 않는다**(봉인 열이 원본이고 옛 평문은 덤프에서만 복원). 코드는 이전 배포(배포 1 이후)로 되돌려도 평문 열을 읽지 않는다 |
 
-배포 1을 올린 뒤 `.env`의 `INQUIRY_PLAINTEXT_MIRROR` 줄은 지워도 된다(코드가 더는 읽지 않는다).
-`0004`는 **한 번만** 돈다. `migrate` 뒤 web·scheduler가 바뀌기 전(또는 롤백 뒤)에 옛 이미지가 쓴 행은
-평문이 다시 남는다 — 읽기는 봉인 열만 보므로 동작에는 문제없고, 남은 평문은 배포 2의 마이그레이션이
-비운다(위 표). 옛 코드가 키 없이 평문 열에만 쓴 행(봉인 열이 빈 행)이 있으면 `0004`가 멈추니
-`manage.py seal_inquiries`(여러 번 돌려도 같다)로 옮긴 뒤 다시 돌린다. 키가 틀려 봉인 값을 못 푸는
+`.env`의 `INQUIRY_PLAINTEXT_MIRROR` 줄은 지워도 된다(배포 1부터 코드가 읽지 않는다).
+`0004`는 **한 번만** 돌았다. 그 뒤 옛 이미지가 쓴 행의 평문은 `0005`의 `RunPython`이 비운다(읽기는
+봉인 열만 보므로 그 사이 동작에는 문제없다). 옛 코드가 키 없이 평문 열에만 쓴 행(봉인 열이 빈 행)이나
+평문과 다른 행이 있으면 `0005`(또는 `0004`)가 멈추니, 평문 열이 아직 있는 동안
+`manage.py seal_inquiries`(0004 상태의 이력 모델로 읽는다. 여러 번 돌려도 같다. `0005` 뒤에는 할 일이
+없다)로 옮긴 뒤 다시 돌린다. 키가 틀려 봉인 값을 못 푸는
 행은 재전송하지 않고 대기로 남긴다(빈 값으로 보내 영구실패로 굳지 않게) — 키를 고치면 다음 주기에
-나간다. 확인:
+나간다.
+
+`0005`를 올리기 전(병합 전)에 문의 표를 덤프해 둔다(되돌려도 지운 평문 열의 값은 덤프에서만 돌아온다.
+`0004` 뒤에는 대부분 빈 값이라 안전망일 뿐이다). 덤프는 개인정보이니 접근을 막은 곳에 두고 보존
+기간(1년)이 지나면 함께 지운다:
+
+```sh
+dc exec -T <db 컨테이너 또는 DB 호스트의 mysqldump> mysqldump --single-transaction <DB 이름> inquiries_inquiry > inquiry-before-0005.sql
+```
+
+확인:
 
 ```sh
 dc exec -T scheduler python manage.py kit_privacy keys
@@ -123,7 +134,7 @@ dc exec -T scheduler python manage.py kit_privacy keys
 2. `kit_privacy rotate` — 옛 값을 새 키로 다시 봉인한다(배치 200, 이어하기). 풀 수 없는 값이 있으면 그 행은 건너뛰고 실패로 끝난다 → 복구 키를 적재해 다시.
 3. `kit_privacy keys`에 옛 kid 건수가 0이면 `kit_privacy retire <옛kid>` → 운영 묶음에서 옛 키를 뺀다 → 그 키로 된 마지막 백업이 사라질 때까지(`PRIVACY.BACKUP_RETENTION` 기본 6개월) 키를 보관 → `kit_privacy destroy <옛kid>`.
 
-키를 잃으면 봉인 값은 영영 못 푼다. 그래서 (a) 평문 열을 지우는 후속은 `kit_privacy keys`로 모든 행이 봉인된 것을 확인한 뒤에만 하고,
+키를 잃으면 봉인 값은 영영 못 푼다. 그래서 (a) 평문 열을 지우는 `0005`는 `kit_privacy keys`로 모든 행이 봉인된 것을 확인한 뒤에만 올리고,
 (b) 키는 운영 `.env` 한 곳에만 두지 않는다(대표가 따로 보관).
 
 ## 접속기록

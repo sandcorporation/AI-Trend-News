@@ -9,14 +9,15 @@ import importlib
 import io
 import secrets
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from django.apps import apps as django_apps
 from django.conf import settings as django_settings
 from django.core.checks import run_checks
 from django.core.management import call_command
-from django.core.management.base import CommandError
-from django.db import connection, transaction
+from django.db import connection
+from django.db.migrations.executor import MigrationExecutor
 from sandcorp_kit.core import crypto
 from sandcorp_kit.core.errors import KitConfigError
 
@@ -65,10 +66,24 @@ def test_new_inquiry_is_sealed_in_the_database(fake_portfolio: FakeGateway) -> N
     assert row.name_enc == "봉인이름" and row.contact_enc == "sealed-contact@example.com"
 
 
-def test_new_inquiry_leaves_the_plaintext_columns_empty(fake_portfolio: FakeGateway) -> None:
+def columns() -> set[str]:
+    with connection.cursor() as cursor:
+        return {
+            c.name
+            for c in connection.introspection.get_table_description(cursor, "inquiries_inquiry")
+        }
+
+
+def test_plaintext_columns_are_gone_and_new_inquiries_are_sealed(
+    fake_portfolio: FakeGateway,
+) -> None:
+    """배포 2(#276, 마이그레이션 0005): 평문 열 `name`·`contact`는 표에도 모델에도 없다."""
+    assert {"name_enc", "contact_enc"} <= columns()
+    assert not {"name", "contact"} & columns()
+    assert not {f.name for f in Inquiry._meta.get_fields()} & {"name", "contact"}
+
     row = pending_row(fake_portfolio)
 
-    assert raw(row.pk, "name") == "" and raw(row.pk, "contact") == ""
     assert row.name_value == "봉인이름" and row.contact_value == "sealed-contact@example.com"
     assert not hasattr(django_settings, "INQUIRY_PLAINTEXT_MIRROR")
 
@@ -96,69 +111,6 @@ def test_submit_without_a_key_fails_and_never_stores_plaintext(
     assert not Inquiry.objects.exists()
     assert fake_portfolio.sent == []
     assert "봉인이름" not in caplog.text and "sealed-contact" not in caplog.text
-
-
-# --- 이전(마이그레이션 0003·seal_inquiries) -------------------------------------------------
-
-
-def legacy_row(**extra: str) -> Inquiry:
-    """봉인 이전의 행 — 평문 열만 찼다."""
-    return Inquiry.objects.create(name="옛이름", contact="old@example.com", message="x", **extra)
-
-
-def test_seal_copies_plaintext_and_keeps_it_and_is_idempotent() -> None:
-    row = legacy_row()
-    assert raw(row.pk, "name_enc") == ""
-
-    first = seal_unsealed(Inquiry)
-    again = seal_unsealed(Inquiry)
-
-    assert (first.rows_sealed, again.rows_sealed) == (1, 0)
-    assert raw(row.pk, "name_enc").startswith("enc1:ttest:")
-    after = Inquiry.objects.get(pk=row.pk)
-    assert (after.name_enc, after.contact_enc) == ("옛이름", "old@example.com")
-    assert (after.name, after.contact) == ("옛이름", "old@example.com")  # 옛 열은 그대로
-
-
-def test_the_data_migration_function_seals_through_the_historical_model() -> None:
-    migration = importlib.import_module("inquiries.migrations.0003_seal_existing_name_contact")
-    row = legacy_row()
-
-    migration.seal(django_apps, None)
-
-    sealed = raw(row.pk, "name_enc")
-    assert sealed.startswith("enc1:ttest:")
-    # 이력 모델로 봉인한 값이 지금 모델에서 열린다 — 열 이름이 같아 연관 데이터(AAD)가 같다.
-    assert Inquiry.objects.get(pk=row.pk).name_enc == "옛이름"
-
-
-def test_migration_stops_without_a_key_and_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    migration = importlib.import_module("inquiries.migrations.0003_seal_existing_name_contact")
-    row = legacy_row()
-    monkeypatch.setenv("KIT_ENCRYPTION_KEYS", "")
-
-    with pytest.raises(Exception, match="암호화 키가 없다"), transaction.atomic():
-        migration.seal(django_apps, None)
-
-    assert raw(row.pk, "name_enc") == "" and Inquiry.objects.get(pk=row.pk).name == "옛이름"
-
-
-def test_migration_does_not_overwrite_a_value_it_cannot_open(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """키가 틀려서 이미 봉인된 값을 못 풀면, 평문으로 다시 봉인해 덮지 않고 멈춘다."""
-    migration = importlib.import_module("inquiries.migrations.0003_seal_existing_name_contact")
-    row = legacy_row()
-    seal_unsealed(Inquiry)
-    sealed_before = raw(row.pk, "name_enc")
-    monkeypatch.setenv("KIT_ENCRYPTION_KEYS", f"other:{new_key()}")
-
-    with pytest.raises(RuntimeError, match="풀 수 없다"):
-        migration.seal(django_apps, None)
-    with pytest.raises(CommandError):
-        call_command("seal_inquiries", stdout=io.StringIO())
-
-    assert raw(row.pk, "name_enc") == sealed_before
 
 
 # --- 키 없음·틀림 --------------------------------------------------------------------------
@@ -272,78 +224,188 @@ def test_the_field_is_found_by_the_kit_key_tooling() -> None:
     assert {"inquiries.Inquiry.name_enc", "inquiries.Inquiry.contact_enc"} <= labels
 
 
-# --- 평문 비우기(마이그레이션 0004, #276) -------------------------------------------------
+# --- 평문 봉인·비우기(마이그레이션 0003·0004·0005) ----------------------------------------
+# 평문 열은 0005가 지워 진짜 표에는 없다 — 이력 모델을 흉내 내는 메모리 모델로 함수 논리를 본다
+# (봉인 열의 암호화 자체는 위의 진짜 모델 시험이 본다).
+
+
+class FakeRow:
+    def __init__(self, pk: int, **values: str) -> None:
+        self.pk = pk
+        self.name = self.contact = self.name_enc = self.contact_enc = ""
+        for key, value in values.items():
+            setattr(self, key, value)
+
+    def save(self, update_fields: list[str]) -> None:  # 메모리 행이라 이미 반영됐다
+        assert update_fields
+
+
+class FakeQuery:
+    def __init__(self, rows: list[FakeRow]) -> None:
+        self.rows = rows
+
+    def order_by(self, field: str) -> FakeQuery:
+        assert field == "pk"
+        return FakeQuery(sorted(self.rows, key=lambda r: r.pk))
+
+    def __getitem__(self, window: slice) -> list[FakeRow]:
+        return self.rows[window]
+
+    def update(self, **values: str) -> int:
+        for row in self.rows:
+            for key, value in values.items():
+                setattr(row, key, value)
+        return len(self.rows)
+
+
+class FakeManager:
+    def __init__(self, rows: list[FakeRow]) -> None:
+        self.rows = rows
+
+    def filter(self, **where: int) -> FakeQuery:
+        if "pk__gt" in where:
+            return FakeQuery([r for r in self.rows if r.pk > where["pk__gt"]])
+        return FakeQuery([r for r in self.rows if r.pk == where["pk"]])
+
+    def get(self, pk: int) -> FakeRow:
+        return next(r for r in self.rows if r.pk == pk)
+
+
+def fake_model(*rows: FakeRow) -> Any:
+    return type("FakeInquiry", (), {"_default_manager": FakeManager(list(rows))})
+
+
+def sealed_row(pk: int = 1) -> FakeRow:
+    return FakeRow(
+        pk, name="가", contact="a@example.com", name_enc="가", contact_enc="a@example.com"
+    )
+
+
+def legacy_row(pk: int = 2) -> FakeRow:
+    """봉인 이전의 행 — 평문 열만 찼다."""
+    return FakeRow(pk, name="옛이름", contact="old@example.com")
+
+
+def test_seal_copies_plaintext_and_keeps_it_and_is_idempotent() -> None:
+    row = legacy_row()
+    model = fake_model(row)
+
+    first = seal_unsealed(model)
+    again = seal_unsealed(model)
+
+    assert (first.rows_sealed, again.rows_sealed) == (1, 0)
+    assert (row.name_enc, row.contact_enc) == ("옛이름", "old@example.com")
+    assert (row.name, row.contact) == ("옛이름", "old@example.com")  # 옛 열은 그대로
+
+
+def test_seal_does_not_overwrite_a_value_it_cannot_open() -> None:
+    """키가 틀려서 이미 봉인된 값을 못 풀면, 평문으로 다시 봉인해 덮지 않고 센다."""
+    row = FakeRow(1, name="가", contact="a@example.com", name_enc=Unreadable("enc1:x"))
+    row.contact_enc = "a@example.com"
+
+    result = seal_unsealed(fake_model(row))
+
+    assert not result.ok and result.rows_unreadable == 1
+    assert isinstance(row.name_enc, Unreadable)  # 건드리지 않았다
 
 
 def test_clear_plaintext_empties_only_sealed_rows_and_is_idempotent() -> None:
-    sealed = Inquiry.objects.create(
-        name="가", contact="a@example.com", name_enc="가", contact_enc="a@example.com", message="x"
-    )
-    already_empty = Inquiry.objects.create(name_enc="나", contact_enc="b@example.com", message="x")
+    sealed = sealed_row()
+    already_empty = FakeRow(3, name_enc="나", contact_enc="b@example.com")
+    model = fake_model(sealed, already_empty)
 
-    assert clear_plaintext(Inquiry) == 1
-    assert clear_plaintext(Inquiry) == 0
+    assert clear_plaintext(model) == 1
+    assert clear_plaintext(model) == 0
 
     for row in (sealed, already_empty):
-        assert raw(row.pk, "name") == "" and raw(row.pk, "contact") == ""
-    after = Inquiry.objects.get(pk=sealed.pk)
-    assert (after.name_value, after.contact_value) == ("가", "a@example.com")  # 봉인 값은 그대로
+        assert row.name == "" and row.contact == ""
+    assert (sealed.name_enc, sealed.contact_enc) == ("가", "a@example.com")  # 봉인 값은 그대로
 
 
 def test_clear_plaintext_fails_and_clears_nothing_when_a_row_is_not_sealed() -> None:
-    sealed = Inquiry.objects.create(
-        name="가", contact="a@example.com", name_enc="가", contact_enc="a@example.com", message="x"
-    )
-    legacy = legacy_row()  # 평문만 있고 봉인 열이 비었다
+    sealed, legacy = sealed_row(), legacy_row()
+    model = fake_model(sealed, legacy)
 
     with pytest.raises(PlaintextNotSealed) as caught:
-        clear_plaintext(Inquiry)
+        clear_plaintext(model)
 
     assert str(legacy.pk) in str(caught.value)
     assert "old@example.com" not in str(caught.value)
-    assert raw(sealed.pk, "name") == "가" and raw(legacy.pk, "name") == "옛이름"
+    assert sealed.name == "가" and legacy.name == "옛이름"
 
     # 봉인하면 비울 수 있다.
-    seal_unsealed(Inquiry)
-    assert clear_plaintext(Inquiry) == 2
-    assert raw(legacy.pk, "name") == "" and Inquiry.objects.get(pk=legacy.pk).name_value == "옛이름"
+    seal_unsealed(model)
+    assert clear_plaintext(model) == 2
+    assert legacy.name == "" and legacy.name_enc == "옛이름"
 
 
 def test_clear_plaintext_fails_when_the_sealed_value_differs_from_the_plaintext() -> None:
-    row = Inquiry.objects.create(
-        name="가",
-        contact="a@example.com",
-        name_enc="가",
-        contact_enc="다른@example.com",
-        message="x",
-    )
+    row = sealed_row()
+    row.contact_enc = "다른@example.com"
 
     with pytest.raises(PlaintextNotSealed):
-        clear_plaintext(Inquiry)
+        clear_plaintext(fake_model(row))
 
-    assert raw(row.pk, "contact") == "a@example.com" and raw(row.pk, "name") == "가"
+    assert row.contact == "a@example.com" and row.name == "가"
 
 
-def test_clear_plaintext_fails_when_a_sealed_value_cannot_be_read(
-    fake_portfolio: FakeGateway, monkeypatch: pytest.MonkeyPatch
+def test_clear_plaintext_fails_when_a_sealed_value_cannot_be_read() -> None:
+    row = sealed_row()
+    row.name_enc = Unreadable("enc1:x")  # 키가 틀려 못 푼다
+
+    with pytest.raises(PlaintextNotSealed):
+        clear_plaintext(fake_model(row))
+
+    assert row.name == "가"
+
+
+def migration_0005() -> Any:
+    return importlib.import_module("inquiries.migrations.0005_remove_plaintext_name_contact")
+
+
+def test_migration_0005_checks_and_clears_before_it_drops_the_columns() -> None:
+    from django.db.migrations import RemoveField, RunPython
+
+    operations = migration_0005().Migration.operations
+    assert isinstance(operations[0], RunPython) and operations[0].reverse_code is not None
+    assert [(type(op), op.name) for op in operations[1:]] == [
+        (RemoveField, "name"),
+        (RemoveField, "contact"),
+    ]
+
+
+def test_migration_0005_runs_the_clear_function_on_the_historical_model(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    row = pending_row(fake_portfolio)
-    Inquiry.objects.filter(pk=row.pk).update(name="봉인이름", contact="sealed-contact@example.com")
-    monkeypatch.setenv("KIT_ENCRYPTION_KEYS", f"other:{new_key()}")  # 봉인 열이 풀리지 않는다
+    seen: list[str] = []
 
-    with pytest.raises(PlaintextNotSealed):
-        clear_plaintext(Inquiry)
+    def spy(model: Any) -> int:
+        seen.append(model.__name__)
+        return 0
 
-    assert raw(row.pk, "name") == "봉인이름"
+    monkeypatch.setattr(migration_0005(), "clear_plaintext", spy)
+
+    migration_0005().clear(django_apps, None)
+
+    assert seen == ["Inquiry"]
 
 
-def test_migration_0004_runs_the_clear_function() -> None:
-    migration = importlib.import_module("inquiries.migrations.0004_clear_plaintext_name_contact")
-    Inquiry.objects.create(
-        name="가", contact="a@example.com", name_enc="가", contact_enc="a@example.com", message="x"
-    )
+def test_every_inquiries_migration_runs_from_scratch_and_matches_the_models() -> None:
+    """시험 DB는 마이그레이션을 처음부터 돌려 만든다 — 끝 상태가 모델과 같고 밀린 것이 없다."""
+    executor = MigrationExecutor(connection)
+    assert executor.loader.graph.leaf_nodes("inquiries") == [
+        ("inquiries", "0005_remove_plaintext_name_contact")
+    ]
+    assert not executor.migration_plan(executor.loader.graph.leaf_nodes("inquiries"))
+    call_command("makemigrations", "inquiries", "--check", "--dry-run", stdout=io.StringIO())
 
-    migration.clear(django_apps, None)
 
-    assert Inquiry.objects.get().name == ""
-    assert migration.Migration.operations[0].reverse_code is not None
+def test_seal_command_has_nothing_to_do_once_the_plaintext_columns_are_gone() -> None:
+    from inquiries.management.commands.seal_inquiries import LAST_WITH_PLAINTEXT
+
+    assert LAST_WITH_PLAINTEXT in MigrationExecutor(connection).loader.graph.nodes
+    out = io.StringIO()
+
+    call_command("seal_inquiries", stdout=out)
+
+    assert "평문 열이 이미 없다" in out.getvalue()
