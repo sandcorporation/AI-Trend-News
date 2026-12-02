@@ -7,6 +7,8 @@ from django.core.checks import run_checks
 from django.core.management import call_command
 
 KIT_LABELS = ("kit_core", "kit_audit", "kit_perm", "kit_auth", "kit_mcp")
+# #274: 개인정보 모듈이 전제로 두는 앱(jobs·storage)과 privacy 자신.
+KIT_PRIVACY_LABELS = ("kit_jobs", "kit_storage", "kit_privacy")
 
 
 @pytest.mark.django_db
@@ -89,9 +91,9 @@ def test_kit_0_2_0_database_check_and_exact_identifiers() -> None:
 
 
 def test_kit_0_4_0_runs_only_installed_app_migrations() -> None:
-    """키트 0.4.0(#259): 새 마이그레이션 9개는 새 앱(storage·documents·payments·privacy)과
-    `kit_notify` 0007뿐이고 이 앱은 그 앱을 `INSTALLED_APPS`에 넣지 않으므로 하나도 돌지 않는다.
-    설치한 다섯 앱의 마이그레이션 목록은 0.2.0과 같다."""
+    """키트 0.4.0: 설치한 앱의 마이그레이션만 돈다. 다섯 앱의 목록은 0.2.0과 같고, #274가 더한
+    개인정보 앱(jobs·storage·privacy)은 각자의 마이그레이션 전부(privacy 0001~0003)가 돈다.
+    `documents`·`payments`·`kit_notify` 0007은 설치하지 않아 돌지 않는다."""
     from django.db.migrations.loader import MigrationLoader
 
     graph = MigrationLoader(None, ignore_no_migrations=True).graph
@@ -100,20 +102,27 @@ def test_kit_0_4_0_runs_only_installed_app_migrations() -> None:
         if app.startswith("kit_"):
             by_app.setdefault(app, []).append(name)
 
-    assert sorted(by_app) == sorted(KIT_LABELS)
+    assert sorted(by_app) == sorted((*KIT_LABELS, *KIT_PRIVACY_LABELS))
     assert by_app["kit_auth"][-1] == "0006_exact_identifiers"
     assert by_app["kit_core"][-1] == "0006_slot_binding"
     assert by_app["kit_audit"] == ["0001_initial"]
     assert by_app["kit_mcp"] == ["0001_initial"]
     assert by_app["kit_perm"] == ["0001_initial", "0002_granted_at_kit_clock"]
+    assert by_app["kit_jobs"] == ["0001_initial"]
+    assert by_app["kit_storage"] == ["0001_initial"]
+    assert by_app["kit_privacy"] == [
+        "0001_initial",
+        "0002_retention_keys",
+        "0003_pending_file",
+    ]
 
 
 def test_kit_0_4_0_checks_do_not_grow() -> None:
     """`check`·`check --deploy`에 키트 경고·오류가 늘지 않는다(#259 선행 — 키트 0.4.0 올리기):
     `kit_auth.E005`(ON_BEARER_REJECTED)·`kit_core.W181`(읽지 않는 옛 설정 키)가 이 앱에선 나지
     않고 `kit_auth.W001`은 `check --deploy`에서만 난다(SESSION_COOKIE_SECURE를 켜 둔 운영은 안 남).
-    키트 암호화 키·`kit_notify` 웹훅은 쓰지 않으므로 `[privacy]` extras·키가 없어도
-    점검이 막지 않는다."""
+    개인정보 모듈(#274)의 키 점검(`kit_core.E171`~`E173`)은 키가 있으면 조용하다 — 키가 없을 때의
+    결과는 `tests/test_inquiry_encryption.py`가 고정한다."""
     ids = {m.id for m in run_checks() if m.id}
     deploy_ids = {m.id for m in run_checks(include_deployment_checks=True) if m.id}
 

@@ -14,7 +14,7 @@ dependencies = [
     "mysqlclient>=2.3.0",
     "pillow>=13.0.0",
     "sandcorp-authkit[django]",
-    "sandcorp-kit[auth,mcp]",
+    "sandcorp-kit[auth,mcp,privacy]",
     "sentry-sdk[django]>=2.74.0",
     "whitenoise>=6.12.0",
 ]

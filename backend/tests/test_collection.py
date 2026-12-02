@@ -282,12 +282,13 @@ def test_run_cycle_continues_after_a_failing_command() -> None:
     assert results == {"first": True, "boom": False, "last": True}
 
 
-def test_scheduler_commands_list_is_collect_prune_alerts_then_resend() -> None:
+def test_scheduler_commands_list_is_collect_prune_alerts_resend_purge_then_editor() -> None:
     assert COMMANDS == (
         "collect",
         "prune_items",
         "check_alerts",
         "resend_inquiries",
+        "purge_personal_data",  # #274 — 설정 `PERSONAL_DATA_PURGE_ENABLED`가 켜져 있을 때만 돈다
         "run_editor",
     )
 

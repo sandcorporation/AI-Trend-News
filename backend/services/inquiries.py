@@ -11,6 +11,10 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from django.conf import settings
+from django.db import transaction
+from sandcorp_kit.core.errors import KitConfigError
+
 from adapters.portfolio import (
     SITE,
     InquiryPayload,
@@ -87,6 +91,29 @@ def _check_rate(ip: str, now: datetime) -> None:
         raise RateLimited
 
 
+def _create(s: Submission) -> Inquiry:
+    """대기열 행을 만든다. 이름·연락처는 봉인 열에 쓰고, 옛 평문 열은 봉인 이전을 되돌릴 수 있게
+    설정(`INQUIRY_PLAINTEXT_MIRROR`)이 켜 둔 동안만 같이 쓴다.
+
+    암호화 키가 없거나 깨져 봉인하지 못해도 문의를 잃지 않는다: 오류를 남기고(Sentry) 평문 열에만
+    써서 전달하고, 키를 고친 뒤 `manage.py seal_inquiries`가 봉인 열로 옮긴다."""
+    name, contact = s.name.strip(), s.contact.strip()
+    mirror = settings.INQUIRY_PLAINTEXT_MIRROR
+    common = {"company": s.company.strip(), "message": s.message.strip(), "kind": s.kind}
+    try:
+        with transaction.atomic():
+            return Inquiry.objects.create(
+                name_enc=name,
+                contact_enc=contact,
+                name=name if mirror else "",
+                contact=contact if mirror else "",
+                **common,
+            )
+    except KitConfigError as error:
+        logger.error("문의를 봉인하지 못해 평문 열에만 둔다 — 암호화 키를 확인 (%s)", error)
+        return Inquiry.objects.create(name=name, contact=contact, **common)
+
+
 def submit(s: Submission, ip: str, now: datetime) -> None:
     """접수한다. honeypot이 차 있으면 아무것도 하지 않고 돌아온다(겉으로는 성공)."""
     if s.honeypot.strip():
@@ -96,21 +123,15 @@ def submit(s: Submission, ip: str, now: datetime) -> None:
     if errors:
         raise InquiryInvalid(errors)
     SubmitAttempt.objects.create(ip=ip, at=now)
-    inquiry = Inquiry.objects.create(
-        name=s.name.strip(),
-        company=s.company.strip(),
-        contact=s.contact.strip(),
-        message=s.message.strip(),
-        kind=s.kind,
-    )
+    inquiry = _create(s)
     deliver(inquiry, now)
 
 
 def _payload(inquiry: Inquiry) -> InquiryPayload:
     return {
-        "name": inquiry.name,
+        "name": inquiry.name_value,
         "company": inquiry.company,
-        "contact": inquiry.contact,
+        "contact": inquiry.contact_value,
         "message": inquiry.message,
         "site": SITE,
         "kind": inquiry.kind,

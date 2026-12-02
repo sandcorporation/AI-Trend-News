@@ -1,4 +1,7 @@
-"""문의 두 표의 보존·삭제 규칙(#259) — 지금 동작을 고정한다(본문은 `inquiries/retention.py`)."""
+"""문의 두 표의 보존·삭제 규칙(#259) — 창·전달 후 삭제·로그 규칙을 고정한다.
+
+기간(문의 1년·제출 시도 90일)과 파기는 `tests/test_personal_data_retention.py`(#274)가 본다.
+"""
 
 import logging
 from datetime import UTC, datetime, timedelta
@@ -48,7 +51,8 @@ def test_pending_and_failed_have_no_expiry(
     submit(FORM, "203.0.113.1", NOW)
     Inquiry.objects.update(created_at=NOW - timedelta(days=3650))
 
-    # 정리 주기 작업·스케줄러·재전송(실패 상태에서)이 아무리 돌아도 지워지지 않는다.
+    # 정리 주기 작업·경보·재전송(실패 상태에서)은 아무리 돌아도 지우지 않는다 — 기한 파기는
+    # `purge_personal_data`뿐이고 그 시험은 test_personal_data_retention.py에 있다.
     call_command("prune_items")
     call_command("check_alerts")
     resend_pending(NOW + timedelta(days=3650))
@@ -81,10 +85,9 @@ def test_submit_attempts_stay_inside_the_window_and_the_next_submit_purges_old_o
     ]
 
 
-def test_kit_privacy_is_not_installed_and_no_kit_retention_policy() -> None:
-    """도입은 #259 「결정 필요」 3을 정한 뒤의 별도 티켓이다."""
-    assert "sandcorp_kit.privacy" not in settings.INSTALLED_APPS
-    assert "PRIVACY" not in settings.SANDCORP_KIT
+def test_kit_privacy_is_installed() -> None:
+    """#274: 개인정보 모듈을 도입했다(보관 정책은 `tests/test_personal_data_retention.py`)."""
+    assert "sandcorp_kit.privacy" in settings.INSTALLED_APPS
 
 
 @pytest.mark.parametrize(
