@@ -10,7 +10,7 @@
 - 앱 안에서 `record_change`를 부르는 곳은 `services/audit.py` 하나다. admin은 `core/admin_audit.py`의
   `AuditedModelAdmin`(저장·삭제 입구를 믹스인이 소유, 하위 클래스가 입구를 고치면 import 때 `TypeError`)이,
   관리 명령·로그인 콜백은 직접 부른다.
-- 편집자(파이프라인·루틴) 쓰기는 앱 이벤트를 남기지 않는다 — 파이프라인은 `EditorCall`이, 루틴은 MCP 감사가 정본이다.
+- 편집자(파이프라인·루틴) 쓰기는 앱 이벤트를 남기지 않는다 — 파이프라인은 `EditorCall`이 정본이다. 루틴(MCP 편집 도구)은 티켓 5(#255) 이후 키트 MCP 감사가 정본이고, 그 전에는 루틴 MCP 편집 쓰기에 감사가 없다.
 - 쓰기 경로별 이벤트와 행위자는 `backend/tests/test_kit_audit_paths.py`의 `PATH_CASES`가 정본이다. 새 쓰기 경로를
   더하면 그 표에도 사례를 더한다.
 
@@ -35,6 +35,16 @@
   두고 `X-Forwarded-For`는 문의 제한(`core/public.py`)만 따로 읽는다. 소유자 1인 사이트라 감사에 접속자 IP가 꼭
   필요하지는 않아 그대로 두었다. 필요해지면 프록시 주소만 믿는 복원 미들웨어를 `AuditMiddleware` 앞에 두고 시험으로
   고정한다.
+
+## 키트 미들웨어의 부수 효과
+
+- 로그인한 소유자(세션)의 요청은 `TenantMiddleware`가 세션 주체를 만들며 멤버십을 읽어, 공개 페이지에서도
+  쿼리가 4개쯤 늘어난다. 익명 방문자는 늘지 않는다(`test_home_query_count_unchanged`).
+- 키트 설정이 틀려 `ImproperlyConfigured`가 나면 키트가 내용 없는 JSON 500(`internal_error`)으로 답한다.
+- 소유자 멤버십이 비활성이면 그 소유자의 세션 요청은 `TenantForbidden`으로 거절된다(시드는 비활성 멤버십을
+  되살리지 않으므로 `Membership.status`를 직접 고쳐야 한다).
+- 유효 Bearer 요청은 시드 상태를 읽기만 확인한다(`seeded_membership`) — 이미 시드됐으면 INSERT·UPDATE·행 잠금이
+  없다.
 
 ## 배포 뒤 확인
 

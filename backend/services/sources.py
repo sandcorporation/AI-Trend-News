@@ -79,26 +79,27 @@ def update_source(
 ) -> Source:
     """생략한 값은 그대로. 바뀐 결과 전체를 다시 검증한다(rss→html이면 규칙이 있어야 한다)."""
     source = get_source(source_id)
-    given: list[str] = []
-    if name is not None:
+    changed: list[str] = []  # 값이 실제로 바뀐 입력만 감사에 남긴다
+    if name is not None and name.strip() != source.name:
         source.name = name.strip()
-        given.append("name")
-    if url is not None:
+        changed.append("name")
+    if url is not None and url.strip() != source.url:
         source.url = url.strip()
-        given.append("url")
-    if html_rules is not None:
+        changed.append("url")
+    if html_rules is not None and dict(html_rules) != source.html_rules:
         source.html_rules = dict(html_rules)
-        given.append("html_rules")
-    if enabled is not None:
+        changed.append("html_rules")
+    if enabled is not None and enabled != source.enabled:
         source.enabled = enabled
-        given.append("enabled")
+        changed.append("enabled")
     if kind is not None and kind != source.kind:
         source.kind = kind
         source.adapter_name = "html" if kind == Source.Kind.HTML else "rss"
-        given.append("kind")
+        changed.append("kind")
     _validate(source)
     source.save()
-    audit_write("source.update", "source", source.pk, fields=given)
+    if changed:
+        audit_write("source.update", "source", source.pk, fields=changed)
     return source
 
 

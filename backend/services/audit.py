@@ -7,9 +7,10 @@
 행위자는 문맥에서 읽는다: 관리자 API·MCP는 요청 브리지(`core/kit_bridge.py`), Django admin은
 `TenantMiddleware`의 세션 주체, 관리 명령은 `audit_context(system_principal(...))`.
 
-편집자(`Actor.EDITOR`)의 쓰기는 이미 자기 기록이 있어(파이프라인 `EditorCall`, 루틴 MCP 감사) 앱
-이벤트를 중복으로 남기지 않는다 — `audit_owner_write`가 거른다. `actor` 인자가 없는 서비스 함수는
-소유자 진입점만 부르므로 `audit_write`를 무조건 부른다.
+편집자(`Actor.EDITOR`)의 쓰기는 파이프라인 `EditorCall`이 정본이라 앱 이벤트를 중복으로 남기지
+않는다 — `audit_owner_write`가 거른다(루틴 MCP 편집 쓰기는 티켓 5(#255) 이후 키트 MCP 감사가
+정본이고 그 전에는 감사가 없다). `actor` 인자가 없는 서비스 함수는 소유자 진입점만 부르므로
+`audit_write`를 무조건 부른다.
 """
 
 from collections.abc import Iterable, Mapping

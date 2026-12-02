@@ -5,6 +5,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
+from django.db import transaction
 from django.utils import timezone
 
 from articles.models import ArticleView
@@ -26,6 +27,7 @@ class PruneResult:
     calls_cleared: int = 0  # 30일 넘어 입출력 JSON을 비운 편집 호출(토큰·비용은 남김)
 
 
+@transaction.atomic  # 정리와 `retention.prune` 감사는 한 트랜잭션
 def prune_items(now: Callable[[], datetime] = timezone.now) -> PruneResult:
     """오래 쌓인 미처리를 버림 처리하고(PENDING_MAX_AGE_HOURS, 삭제 아님), 30일 지난 것을 지운다.
 

@@ -232,16 +232,19 @@ def update_category(
             raise ArticleError("분야 이름이 비어 있습니다.")
         if Category.objects.filter(name=name).exclude(pk=category.pk).exists():
             raise CategoryExists(f"이미 있는 분야입니다: {name}")
+        if name != category.name:
+            given.append("name")
         category.name = name
-        given.append("name")
     if order is not None:
+        if order != category.order:
+            given.append("order")
         category.order = order
-        given.append("order")
     if new_slug is not None and new_slug.strip() != category.slug:
         record_slug_change(category, check_category_slug(new_slug, exclude=category))
         given.append("slug")
     category.save()
-    audit_write("category.update", "category", category.pk, fields=given)
+    if given:  # 값이 그대로면 이벤트 없음
+        audit_write("category.update", "category", category.pk, fields=given)
     return category
 
 
@@ -428,6 +431,7 @@ def update_article(
     _bind(article, new_item_ids)
     _sync_published_at(article, only_earlier=True)
     ignored: list[str] = []
+    changed: list[str] = []  # 값이 실제로 바뀐 칸만 감사에 남긴다
     for name, value in (("title", title), ("summary", summary)):
         if value is None:
             continue
@@ -437,26 +441,24 @@ def update_article(
         elif getattr(article, f"{name}_overridden"):
             ignored.append(name)
             continue
+        if getattr(article, name) != value:
+            changed.append(name)
         setattr(article, name, value)
     article.ignored_fields = tuple(ignored)
     if image_url is not None:
+        if image_url != article.image_url:
+            changed.append("image_url")
         article.image_url = image_url
     article.save()
     if tags is not None:
-        article.tags.set(_tags(tags))
-    given = [
-        name
-        for name, value in (
-            ("title", title),
-            ("summary", summary),
-            ("tags", tags),
-            ("image_url", image_url),
-        )
-        if value is not None and name not in ignored
-    ]
+        new_tags = _tags(tags)
+        if {t.pk for t in new_tags} != set(article.tags.values_list("pk", flat=True)):
+            changed.append("tags")
+        article.tags.set(new_tags)
     if new_item_ids:
-        given.append("items")
-    audit_owner_write(actor, "article.update", "article", article.pk, fields=given)
+        changed.append("items")
+    if changed:
+        audit_owner_write(actor, "article.update", "article", article.pk, fields=changed)
     return article
 
 

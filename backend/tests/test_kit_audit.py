@@ -606,3 +606,42 @@ def test_action_sweep_finds_the_custom_actions() -> None:
         "mark_undecidable",
         "mark_pending",
     }
+
+
+# --- 값이 그대로면 이벤트 없음 · 감사 실패 시 같이 되돌림 ---
+
+
+def test_update_with_unchanged_values_leaves_no_event() -> None:
+    source = make_source(url="https://same.example.com/f")
+    category = article_svc.add_category("분야")
+    article = make_article("제목", summary="요약")
+    with watch() as seen:
+        source_svc.update_source(source.pk, name=source.name, url=source.url, enabled=True)
+        article_svc.update_category(category.slug, name=category.name, order=category.order)
+        article_svc.update_article(
+            Actor.OWNER, article.pk, title=article.title, summary=article.summary
+        )
+    assert seen.news() == []
+    with watch() as changed:
+        source_svc.update_source(source.pk, name="다른 이름", url=source.url)
+    assert changed.pairs() == {("news.source.update", ("name",)): 1}
+
+
+def test_prune_and_its_audit_event_are_one_transaction(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import timedelta
+
+    from services import retention
+
+    item = Item.objects.create(
+        source=make_source(), url="https://p.example.com/1", normalized_url="p1", title="t"
+    )
+    Item.objects.filter(pk=item.pk).update(collected_at=timezone.now() - timedelta(days=2))
+
+    def failing(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("감사 실패")
+
+    monkeypatch.setattr(retention, "audit_write", failing)
+    with pytest.raises(RuntimeError):
+        retention.prune_items()
+    item.refresh_from_db()
+    assert item.status == Item.Status.PENDING  # 정리도 되돌았다

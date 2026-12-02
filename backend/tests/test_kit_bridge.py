@@ -30,6 +30,7 @@ from core.kit_bridge import (
 )
 from core.kit_seed import seed_owner, seeding_as
 from tests.conftest import OWNER, Signer
+from tests.test_mcp import McpClient
 from tests.test_public_site import make_article
 
 pytestmark = pytest.mark.django_db
@@ -140,6 +141,43 @@ def test_second_bearer_does_not_create_again(client: Client, token_signer: Signe
     before = (Membership.objects.count(), RoleAssignment.objects.count())
     api_get(client, token_signer.token(scope="admin"))
     assert (Membership.objects.count(), RoleAssignment.objects.count()) == before
+
+
+def writes_in(ctx: CaptureQueriesContext) -> list[str]:
+    return [
+        q["sql"][:80]
+        for q in ctx
+        if q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+        or "FOR UPDATE" in q["sql"].upper()
+    ]
+
+
+def test_second_bearer_runs_no_writes_and_bounded_queries(
+    client: Client, token_signer: Signer
+) -> None:
+    """이미 시드된 소유자의 요청은 읽기만 한다 — `sync_roles`의 UPDATE·행 잠금이 없다."""
+    api_get(client, token_signer.token(scope="admin"))  # 첫 Bearer가 시드한다
+    with CaptureQueriesContext(connection) as api_ctx:
+        assert api_get(client, token_signer.token(scope="admin")).status_code == 200
+    assert writes_in(api_ctx) == []
+    assert len(api_ctx) <= 12, [q["sql"][:60] for q in api_ctx]
+
+    mcp = McpClient(client, token_signer.token(scope="admin editor"))
+    with CaptureQueriesContext(connection) as mcp_ctx:
+        mcp.request("tools/list")
+    assert writes_in(mcp_ctx) == []
+    assert len(mcp_ctx) <= 12, [q["sql"][:60] for q in mcp_ctx]
+
+
+def test_bearer_reseeds_when_owner_role_assignment_is_missing(
+    client: Client, token_signer: Signer
+) -> None:
+    api_get(client, token_signer.token(scope="admin"))
+    RoleAssignment.objects.all().delete()
+
+    api_get(client, token_signer.token(scope="admin"))
+
+    assert RoleAssignment.objects.filter(role__key="owner").count() == 1
 
 
 def test_seeding_as_inherits_request_id_and_restores_context() -> None:

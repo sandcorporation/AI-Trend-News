@@ -34,7 +34,7 @@ from sandcorp_kit.core.tenancy import set_request_principal
 from sandcorp_kit.perm.effective import delegated_scopes
 
 from core.kit_scopes import to_kit
-from core.kit_seed import owner_user, seed_owner, seeding_as
+from core.kit_seed import owner_user, seed_owner, seeded_membership, seeding_as
 
 type BridgeVia = Literal["api", "mcp"]
 
@@ -89,11 +89,14 @@ def bind_request(request: HttpRequest, token: AuthkitAccessToken, *, via: Bridge
     멤버십·owner 역할)는 토큰 주체를 행위자로 하는 `seeding_as` 안에서 한다 — 주체를 붙이기 전이라
     그 밖에서는 `owner.seed` 이벤트가 `anonymous`로 남는다.
     """
-    with seeding_as(sub=token.sub, client_id=token.client_id, via=via):
-        user, created = owner_user()
-        seed_owner(user_created=created)
+    user, created = owner_user()
+    # 이미 시드된 소유자의 요청(대부분)은 읽기만 한다 — UPDATE·INSERT·행 잠금 없이 멤버십을 얻는다.
+    membership = None if created else seeded_membership(user)
+    if membership is None:
+        with seeding_as(sub=token.sub, client_id=token.client_id, via=via):
+            seed_owner(user_created=created)
+        membership = Membership.objects.filter(tenant=current_tenant(), user=user).first()
     tenant = current_tenant()
-    membership = Membership.objects.filter(tenant=tenant, user=user).first()
     principal = Principal(
         iss=settings.AUTH_ISSUER,
         sub=token.sub,

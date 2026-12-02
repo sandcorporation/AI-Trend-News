@@ -196,7 +196,11 @@ def login_callback(request: HttpRequest) -> HttpResponse:
     user_model = get_user_model()
     # 로그인 콜백은 `login()` 전이라 세션 주체가 없다 — 사용자 생성·승격·시드를 한 `seeding_as`
     # 블록(행위자 = 토큰 주체, `via=web`)에 둬서 감사 행위자가 `anonymous`가 되지 않게 한다.
-    with seeding_as(sub=result.access.sub, client_id=result.access.client_id, via="web"):
+    # 사용자 생성·승격·`owner.promote` 감사는 한 트랜잭션이다 — 감사가 실패하면 승격도 되돌린다.
+    with (
+        seeding_as(sub=result.access.sub, client_id=result.access.client_id, via="web"),
+        transaction.atomic(),
+    ):
         owner, created = user_model.objects.get_or_create(username=result.access.sub)
         if created:
             owner.set_unusable_password()

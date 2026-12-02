@@ -20,7 +20,7 @@ from django.db import transaction
 from django.utils import timezone
 from sandcorp_kit.audit.context import audit_context, current_audit_context
 from sandcorp_kit.auth.models import FederatedSubject
-from sandcorp_kit.core.context import default_tenant, with_default_tenant
+from sandcorp_kit.core.context import current_tenant, default_tenant, with_default_tenant
 from sandcorp_kit.core.models import Membership
 from sandcorp_kit.core.principal import Principal, Via
 from sandcorp_kit.perm.conf import OWNER
@@ -92,7 +92,8 @@ def ensure_owner_membership(user: User) -> tuple[Membership, bool, bool]:
     멤버십은 되살리지도, 역할을 새로 주지도 않고 로그만 남긴다(배정이 이미 있으면 그대로).
     """
     tenant = default_tenant()
-    sync_roles()  # 전역 owner 역할을 먼저 보장 — post_migrate 수신기 순서에 기대지 않는다.
+    if not Role.objects.filter(tenant__isnull=True, key=OWNER).exists():
+        sync_roles()  # 전역 owner 역할을 먼저 보장 — post_migrate 수신기 순서에 기대지 않는다.
     membership, membership_created = Membership.objects.get_or_create(
         tenant=tenant, user=user, defaults={"status": Membership.Status.ACTIVE}
     )
@@ -108,6 +109,31 @@ def ensure_owner_membership(user: User) -> tuple[Membership, bool, bool]:
         membership=membership, role=owner_role
     )
     return membership, membership_created, assignment_created
+
+
+def seeded_membership(user: User) -> Membership | None:
+    """읽기만 하는 빠른 길: 이미 시드된 소유자의 멤버십. 시드가 더 할 일이 있으면 None.
+
+    `FederatedSubject`가 있고, 멤버십이 있고, (활성이면) owner 역할 배정까지 있으면 `seed_owner`가
+    새로 만들 것이 없다 — 요청마다 시드(`sync_roles`의 UPDATE·행 잠금)를 돌리지 않으려고 쓴다.
+    비활성 멤버십은 시드가 되살리지도 배정하지도 않으므로 있는 그대로 돌려준다.
+    """
+    membership = Membership.objects.filter(tenant=current_tenant(), user=user).first()
+    if membership is None:
+        return None
+    bound = FederatedSubject.objects.filter(
+        iss=settings.AUTH_ISSUER, sub=settings.AUTH_OWNER_SUB, user=user
+    ).exists()
+    if not bound:
+        return None
+    if (
+        membership.status == Membership.Status.ACTIVE
+        and not RoleAssignment.objects.filter(
+            membership=membership, role__tenant__isnull=True, role__key=OWNER
+        ).exists()
+    ):
+        return None
+    return membership
 
 
 def seed_owner(*, user_created: bool = False) -> SeedResult:
