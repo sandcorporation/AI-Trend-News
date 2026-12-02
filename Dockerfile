@@ -24,7 +24,7 @@ ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
     UV_PYTHON_DOWNLOADS=never
 WORKDIR /app/backend
 COPY backend/pyproject.toml backend/uv.lock backend/.python-version ./
-# sandcorp-authkit(sandcorp-auth, 공개). AUTHKIT_VIA_HTTPS=1(GitHub Actions image.yml)이면 키 없이 https로 받는다 — 값은 비밀이 아니다.
+# sandcorp-authkit(sandcorp-auth, 공개)·sandcorp-kit(공개). AUTHKIT_VIA_HTTPS=1(GitHub Actions image.yml)이면 키 없이 https로 받는다 — 값은 비밀이 아니다.
 # 비어 있으면 로컬 빌드(make prod-local)는 BuildKit ssh 마운트로 private 의존성을 받는다.
 # known_hosts·git 설정은 이 deps 단계에만 남고 runtime은 /opt/venv만 복사하므로 최종 이미지에 없다.
 ARG AUTHKIT_VIA_HTTPS=

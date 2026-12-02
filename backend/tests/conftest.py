@@ -240,6 +240,18 @@ def pytest_runtest_makereport(
 
 
 @pytest.fixture(scope="session", autouse=True)
+def _guarded_locmem_mail(django_test_environment: None) -> None:
+    """Django 시험 환경은 메일 연결을 locmem으로 바꾼다 — 키트 가드로 다시 감싸고 원래 백엔드 자리에
+    locmem을 둔다(`kit_core.E141`이 시험에서도 배포 설정과 같은 길로 통과한다)."""
+    from django.conf import settings
+
+    settings.SANDCORP_KIT["EMAIL_BACKEND"] = "django.core.mail.backends.locmem.EmailBackend"
+    settings.MAILERS = {
+        alias: {"BACKEND": "sandcorp_kit.core.mail.GuardedBackend"} for alias in settings.MAILERS
+    }
+
+
+@pytest.fixture(scope="session", autouse=True)
 def _load_urlconf_before_any_test() -> None:
     """URLconf는 첫 요청에서야 읽힌다 — 처음 보낸 시험 하나가 혼자 CPU를 내지 않게 미리 읽는다."""
     from django.urls import get_resolver

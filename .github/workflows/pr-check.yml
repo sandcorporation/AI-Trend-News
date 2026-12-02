@@ -134,7 +134,7 @@ jobs:
           key: mypy-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles('backend/uv.lock') }}-${{ github.sha }}
           restore-keys: |
             mypy-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles('backend/uv.lock') }}-
-      # git 의존성 sandcorp-authkit(uv.lock은 ssh://git@github.com/…)을 키 없이 https로 받는다 — 이 실행기 안에서만.
+      # git 의존성 sandcorp-authkit·sandcorp-kit(둘 다 공개, uv.lock은 ssh://git@github.com/…)을 키 없이 https로 받는다 — 이 실행기 안에서만.
       - name: 의존성(uv sync)
         working-directory: backend
         run: |
