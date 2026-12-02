@@ -11,6 +11,7 @@ from articles.models import ArticleView
 from collection.models import Item
 from editor.models import EditorCall
 from services import runtime_settings
+from services.audit import audit_write
 from services.editor_reserve import reserved_item_ids
 
 RETENTION = timedelta(days=30)
@@ -55,6 +56,18 @@ def prune_items(now: Callable[[], datetime] = timezone.now) -> PruneResult:
         .exclude(input={}, output__isnull=True)
         .update(input={}, output=None)
     )
+    if discarded or deleted or views_deleted or calls_cleared:  # 건수만, 바뀐 게 있을 때만
+        audit_write(
+            "retention.prune",
+            "retention",
+            "prune_items",
+            meta={
+                "discarded": discarded,
+                "deleted": deleted,
+                "views_deleted": views_deleted,
+                "calls_cleared": calls_cleared,
+            },
+        )
     return PruneResult(
         deleted=deleted,
         discarded=discarded,

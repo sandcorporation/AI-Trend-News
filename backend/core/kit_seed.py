@@ -27,6 +27,8 @@ from sandcorp_kit.perm.conf import OWNER
 from sandcorp_kit.perm.models import Role, RoleAssignment
 from sandcorp_kit.perm.sync import sync_roles
 
+from services.audit import audit_write
+
 logger = logging.getLogger(__name__)
 
 
@@ -120,9 +122,27 @@ def seed_owner(*, user_created: bool = False) -> SeedResult:
     with transaction.atomic():
         federated = _ensure_federated_subject(user, iss=settings.AUTH_ISSUER, sub=sub)
         _, membership_created, role_created = ensure_owner_membership(user)
-    return SeedResult(
-        user=user_created, federated=federated, membership=membership_created, role=role_created
-    )
+        result = SeedResult(
+            user=user_created,
+            federated=federated,
+            membership=membership_created,
+            role=role_created,
+        )
+        if federated or membership_created or role_created or user_created:
+            # 새 행을 만들었을 때만(멱등이라 재실행은 이벤트 없음). 행위자 문맥은 부르는 쪽이 연다:
+            # 요청 안은 `seeding_as`, `post_migrate`·`seed_kit_owner`는 `system`·`via=cli`.
+            audit_write(
+                "owner.seed",
+                "user",
+                user.pk,
+                meta={
+                    "user": user_created,
+                    "federated": federated,
+                    "membership": membership_created,
+                    "role": role_created,
+                },
+            )
+    return result
 
 
 def _ensure_federated_subject(user: User, *, iss: str, sub: str) -> bool:

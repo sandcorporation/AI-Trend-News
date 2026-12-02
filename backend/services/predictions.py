@@ -17,6 +17,7 @@ from django.utils import timezone
 
 from articles.models import Commentary, Prediction
 from services import claim_dates
+from services.audit import audit_write
 
 HORIZON_MONTHS = {"1m": 1, "3m": 3, "6m": 6, "12m": 12}
 MIN_PUBLIC_SAMPLE = 5  # 사이드바 적중률 블록은 평가 5건 이상일 때만
@@ -85,6 +86,7 @@ def sync_predictions(commentary: Commentary) -> None:
         )
 
 
+@transaction.atomic
 def judge_prediction(
     prediction_id: int, verdict: str, note: str = "", *, now: datetime
 ) -> Prediction:
@@ -104,6 +106,7 @@ def judge_prediction(
     else:
         row.verdict_note, row.judged_at = note, now
     row.save()
+    audit_write("prediction.judge", "prediction", row.pk, meta={"verdict": verdict})
     return row
 
 

@@ -141,7 +141,11 @@ AUTH_CLIENT_SECRET = env("AUTH_CLIENT_SECRET")
 # 키트 `AuditMiddleware`·`TenantMiddleware`만 붙인다(MIDDLEWARE). 사용자는 소유자 1인뿐이라
 # 단일 테넌트(기본 테넌트는 처음 쓸 때
 # 자동 생성). 역할은 기본 `owner`(스코프 `*`)만 쓴다.
-SANDCORP_KIT = {"TENANCY": "single"}
+SANDCORP_KIT = {
+    "TENANCY": "single",
+    # 소유자 1인 사이트라 해시 사슬(행마다 앞 행 해시를 잇는 잠금 경합)이 필요 없다(#250).
+    "AUDIT": {"HASH_CHAIN": False},
+}
 # 키트 `kit_core.E141`(오류 — migrate도 막는다): 기본 메일 연결은 키트 가드여야 한다.
 # 이 사이트는 메일을 보내지 않는다(문의는 portfolio 전송). 실제 백엔드는 키트 기본(SMTP)이다.
 MAILERS = {"default": {"BACKEND": "sandcorp_kit.core.mail.GuardedBackend"}}

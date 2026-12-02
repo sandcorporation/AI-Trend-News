@@ -44,6 +44,7 @@ from sandcorp_authkit.tokens import AccessToken, JwksCache, http_jwks_fetcher, o
 from adapters.clock import get_clock
 from core.kit_bridge import BridgedBearerAuth, bind_request
 from core.kit_seed import seed_owner, seeding_as
+from services.audit import audit_write
 
 __all__ = [
     "SCOPES",
@@ -202,8 +203,17 @@ def login_callback(request: HttpRequest) -> HttpResponse:
         elif not owner.is_active:
             return _deny("owner account is deactivated")  # 비활성 대표는 로그인으로 되살리지 않는다
         if created or not (owner.is_staff and owner.is_superuser):
+            # 만들었거나 권한이 바뀐 때만 `owner.promote`(평소 재로그인은 이벤트 없음).
+            promoted = [
+                name
+                for name in ("is_active", "is_staff", "is_superuser")
+                if not getattr(owner, name)
+            ]
             owner.is_active = owner.is_staff = owner.is_superuser = True
             owner.save()
+            audit_write(
+                "owner.promote", "user", owner.pk, fields=promoted, meta={"created": created}
+            )
         # 키트 신원·멤버십(멱등). 비활성 거절은 위에서 이미 끝났다. 1차에서는 시드 실패가
         # 검증된 로그인을 막지 않는다 — savepoint로 시드만 되돌리고 로그를 남기면
         # post_migrate·`seed_kit_owner`가 복구한다.

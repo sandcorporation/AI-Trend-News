@@ -10,11 +10,12 @@ import time
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.test import override_settings
+from django.test import Client, override_settings
 from sandcorp_authkit.testing import FakeJwks, FakeTokenEndpoint, FixedClock
 from sandcorp_kit.audit.security import separate_writes
 from sandcorp_kit.audit.testing import forget_committed_security_log
@@ -159,6 +160,16 @@ def owner_membership(db: None) -> tuple[object, Membership]:
     user = get_user_model().objects.create_user(OWNER, password="pw")
     seed_owner(user_created=True)
     return user, Membership.objects.get(user=user)
+
+
+@pytest.fixture
+def owner_client(client: Client, owner_membership: tuple[Any, Membership]) -> Client:
+    """admin에 로그인한 소유자(staff·superuser, 세션). 감사 행위자: `via=web`·`sub=str(pk)`."""
+    user, _ = owner_membership
+    user.is_staff = user.is_superuser = True
+    user.save()
+    client.force_login(user)
+    return client
 
 
 @pytest.fixture

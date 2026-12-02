@@ -30,6 +30,7 @@ from django.db import DatabaseError, transaction
 from django.db.models import F
 
 from core.models import RuntimeSetting, RuntimeSettingChange, RuntimeSettingsVersion
+from services.audit import audit_write
 
 logger = logging.getLogger(__name__)
 
@@ -499,6 +500,7 @@ def save(name: str, raw: str, *, actor: str) -> None:
         RuntimeSettingChange.objects.create(
             name=name, action=RuntimeSettingChange.Action.SET, changed_by=actor
         )
+        audit_write("setting.save", "runtimesetting", name)  # 값은 싣지 않는다
         _bump()
     logger.info("운영 설정 %s 저장(%s)", name, actor)
 
@@ -513,6 +515,7 @@ def clear(name: str, *, actor: str) -> bool:
         RuntimeSettingChange.objects.create(
             name=name, action=RuntimeSettingChange.Action.CLEAR, changed_by=actor
         )
+        audit_write("setting.clear", "runtimesetting", name)
         _bump()
     logger.info("운영 설정 %s 지움(%s)", name, actor)
     return True
