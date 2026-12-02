@@ -77,7 +77,8 @@ def test_draft_text_rules(mcp: McpClient) -> None:
     article = featured_article(mcp)
     assert "링크" in mcp.fails("upsert_post_draft", draft_args(article, "링크 없는 문구"))
     long_text = "가" * 480 + f" {article['url']}"
-    assert "500" in mcp.fails("upsert_post_draft", draft_args(article, long_text))
+    # 입력 모델의 max_length(500)가 서비스 검사보다 먼저 걸린다: JSON-RPC invalid_args.
+    assert "text" in mcp.invalid_args("upsert_post_draft", draft_args(article, long_text))
     bad = draft_args(article) | {"channel": "x"}
     assert "모르는 채널" in mcp.fails("upsert_post_draft", bad)
 

@@ -87,10 +87,11 @@ def test_current_token_keeps_flat_scopes_and_exp() -> None:
         assert current_token().scopes == {"admin", "editor"}  # 별칭(`news.admin`)이 아니라 평면
 
 
-def test_current_token_from_kit_needs_raw_scopes() -> None:
+def test_current_token_from_kit_reads_raw_scopes() -> None:
     kit = kit_access_token(authkit_token())
-    with pytest.raises(TypeError, match="raw_scopes"):
-        CurrentToken.from_kit(kit)  # 키트 선행 K-B 전: 별칭 스코프로 조용히 대신하지 않는다
+    assert kit.scopes == {"news.admin", "news.editor"}  # 매핑 뒤
+    current = CurrentToken.from_kit(kit)  # 키트 0.2.0: 발급자 원본 평면 스코프를 읽는다
+    assert current.scopes == {"admin", "editor"}
 
 
 def test_token_context_is_cleared_after_request() -> None:
@@ -217,9 +218,10 @@ def test_bind_request_seeds_inside_token_actor(monkeypatch: pytest.MonkeyPatch) 
 def test_kit_access_token_carries_jti_iat_exp() -> None:
     kit = kit_access_token(authkit_token())
     assert (kit.jti, kit.iat, kit.exp) == ("jti-1", 1_700_000_000, 1_700_000_900)
-    assert (kit.sub, kit.client_id, kit.scopes) == (
+    assert (kit.sub, kit.client_id, kit.scopes, kit.raw_scopes) == (
         OWNER,
         "client-123",
+        frozenset({"news.admin", "news.editor"}),
         frozenset({"admin", "editor"}),
     )
     assert kit.issuer.iss == settings.AUTH_ISSUER

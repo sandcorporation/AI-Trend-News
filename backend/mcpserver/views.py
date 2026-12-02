@@ -1,45 +1,23 @@
-"""`/mcp`: MCP Streamable HTTP, JSON-response mode only, inside the sync (WSGI) Django app.
+"""`/mcp`: authkit이 토큰을 검증하고 키트 mcp가 전송·도구를 맡는 얇은 어댑터(#255).
 
-Each POST carries one JSON-RPC message and gets one `application/json` answer (202 with no body
-for notifications). There is no SSE stream (GET answers 405) and no session (no
-`Mcp-Session-Id`), which the transport allows. Every method needs a sandcorp-auth access token
-with scope `editor` (`core.auth_adapter.require_editor`); admin-only tools are filtered by the
-token's scopes in `mcpserver.tools`. The token is read from the Authorization header only, and a
-401 carries `resource_metadata` so a connector can find the authorization server.
+검증은 `@require_editor`(authkit)가 키트 전송보다 앞에서 한다 — 401/403 문구·`resource_metadata`·
+평면 스코프 `editor` 필수 규칙이 전과 같다. 통과하면 요청에 키트 `Principal`(`bind_request`)과 키트
+`AccessToken`(`request.kit_access_token`)을 붙이고, 원본 평면 토큰 문맥(`whoami`용)을 요청 범위로만
+연 채 키트 `endpoint`를 부른다. 메서드·Origin·크기·프로토콜 버전·JSON·배치는 키트가 처리한다.
 """
 
-import json
-
-from django.core.exceptions import RequestDataTooBig
-from django.http import HttpRequest, HttpResponse, JsonResponse
+from django.http import HttpRequest, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
+from sandcorp_kit.auth.resource import ACCESS_TOKEN_ATTR
+from sandcorp_kit.mcp.http import endpoint
 
 from core.auth_adapter import AccessToken, require_editor
-from mcpserver.protocol import INVALID_REQUEST, PARSE_ERROR, PROTOCOL_VERSIONS, dispatch, error
+from core.kit_bridge import CurrentToken, kit_access_token, token_context
 
 
 @csrf_exempt  # bearer tokens only, no cookies: CSRF does not apply
-@require_editor
+@require_editor  # authkit 검증 + `bind_request(via="mcp")` (키트 `Principal`)
 def mcp_endpoint(request: HttpRequest, token: AccessToken) -> HttpResponse:
-    if request.method != "POST":
-        response = HttpResponse(status=405)
-        response["Allow"] = "POST"
-        return response
-    version = request.headers.get("MCP-Protocol-Version")
-    if version is not None and version not in PROTOCOL_VERSIONS:
-        return JsonResponse(
-            error(None, INVALID_REQUEST, f"unsupported MCP-Protocol-Version: {version}"),
-            status=400,
-        )
-    try:
-        message: object = json.loads(request.body)
-    except RequestDataTooBig:
-        return JsonResponse(error(None, INVALID_REQUEST, "request too large"), status=413)
-    except ValueError:
-        return JsonResponse(error(None, PARSE_ERROR, "parse error"), status=400)
-    if isinstance(message, list):
-        return JsonResponse(error(None, INVALID_REQUEST, "batches are not supported"), status=400)
-    answer = dispatch(message, token)
-    if answer is None:
-        return HttpResponse(status=202)
-    return JsonResponse(answer, json_dumps_params={"ensure_ascii": False})
+    setattr(request, ACCESS_TOKEN_ATTR, kit_access_token(token))
+    with token_context(CurrentToken.from_authkit(token)):
+        return endpoint(request)

@@ -311,11 +311,27 @@ def test_category_new_slug_via_api_and_mcp(api: Api, mcp: McpClient) -> None:
 def test_editor_token_cannot_see_or_call_admin_tools(client: Client, token_signer: Signer) -> None:
     editor = McpClient(client, token_signer.token(scope="editor"))
     source = Source.objects.create(name="a", url=FEED)
-    reply = editor.request(
-        "tools/call",
-        {"name": "set_source_enabled", "arguments": {"id": source.pk, "enabled": False}},
+    assert "set_source_enabled" not in editor.tool_names()
+    # 키트 ScopeChallenge: 없는 도구와 구별되는 HTTP 403 insufficient_scope(#255, 결정 사항 8).
+    response = editor.send(
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "set_source_enabled",
+                "arguments": {"id": source.pk, "enabled": False},
+            },
+        }
     )
-    assert reply["error"] == {"code": -32602, "message": "unknown tool: set_source_enabled"}
+    assert response.status_code == 403
+    assert response["WWW-Authenticate"].startswith(
+        'Bearer error="insufficient_scope", scope="news.admin"'
+    )
+    assert response.json()["error"]["data"] == {
+        "error": "insufficient_scope",
+        "scope": "news.admin",
+    }
     source.refresh_from_db()
     assert source.enabled is True
 

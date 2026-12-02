@@ -54,13 +54,13 @@ class CurrentToken:
 
     @classmethod
     def from_kit(cls, access: KitAccessToken) -> CurrentToken:
-        """키트 검증 경로(2차). 키트 선행 K-B가 보존하는 원본 `raw_scopes`를 쓴다 — 별칭이
-        적용된 `access.scopes`를 쓰면 평면 스코프가 사라진다. 아직 키트에 없으면 오류다."""
-        raw_scopes: frozenset[str] | None = getattr(access, "raw_scopes", None)
-        if raw_scopes is None:
-            raise TypeError("키트 AccessToken에 raw_scopes가 없다 — 키트 선행 K-B 이전 판")
+        """키트 검증 경로(2차). 키트 0.2.0이 보존하는 원본 `raw_scopes`를 쓴다 — `scope_map`이
+        적용된 `access.scopes`를 쓰면 평면 스코프가 사라진다."""
         return cls(
-            sub=access.sub, client_id=access.client_id, scopes=frozenset(raw_scopes), exp=access.exp
+            sub=access.sub,
+            client_id=access.client_id,
+            scopes=frozenset(access.raw_scopes),
+            exp=access.exp,
         )
 
 
@@ -130,7 +130,8 @@ class BridgedBearerAuth(BearerAuth):
 def kit_access_token(token: AuthkitAccessToken) -> KitAccessToken:
     """authkit 토큰 → 키트 `AccessToken`(티켓 5의 키트 전송 어댑터용).
 
-    `jti`·`iat`·`exp`를 그대로 옮겨 감사·로그가 읽을 수 있게 한다.
+    `jti`·`iat`·`exp`를 그대로 옮겨 감사·로그가 읽을 수 있게 한다. 키트 0.2.0 규약대로 `scopes`는
+    매핑된 값(`news.*`), `raw_scopes`는 발급자 원본(평면 `admin`·`editor`·`login`)이다.
     """
     issuer = TrustedIssuer(
         iss=settings.AUTH_ISSUER,
@@ -141,7 +142,8 @@ def kit_access_token(token: AuthkitAccessToken) -> KitAccessToken:
         issuer=issuer,
         sub=token.sub,
         client_id=token.client_id,
-        scopes=token.scopes,
+        scopes=to_kit(token.scopes),
+        raw_scopes=frozenset(token.scopes),
         jti=token.jti,
         iat=token.iat,
         exp=token.exp,
