@@ -1,28 +1,23 @@
 """MCP tools: thin shells over `services/`. A tool validates its input and shapes its output.
 
-Add a tool with `@tool(name, title, description, InputModel, scope=..., read_only=...)` on a
-function `(token: AccessToken, args: InputModel) -> dict[str, JSON]`. The input model (Pydantic,
-`extra="forbid"`) becomes the tool's `inputSchema`; raise `ToolError` for a failure the caller
-should read (it becomes an `isError` result, not a protocol error). Service errors
-(`SERVICE_ERRORS`) become `ToolError` on the way out, so a tool just calls the service.
+키트 mcp가 이 모듈을 자동 발견한다(설치된 앱의 `mcp_tools.py`). 도구는
+`@tool(name, title, description, InputModel, scope=..., read_only=...)`로 등록하고 핸들러는
+`(ctx: ToolContext, args: InputModel) -> dict`다(`mcpserver.toolkit.tool`이 키트 `@tool`에
+서비스 오류 변환을 더한다). 입력 모델(Pydantic, `extra="forbid"`)이 `inputSchema`가 되고,
+서비스 오류
+(`SERVICE_ERRORS`)는 래퍼가 키트 오류로 바꾸니 도구는 서비스를 부르기만 한다.
 
 Admin tools (`# --- 관리 도구`) act as `Actor.OWNER` and share their input/output schemas with
 the admin API (`core/admin_schemas.py`).
 
-Every tool runs behind the `/mcp` bearer check (scope `editor`). A tool registered with
-`scope="admin"` is listed and callable only when the token also carries `admin`; to any other
-token it does not exist. Editor tools act as `Actor.EDITOR` (the token's `sub` is always the
-owner, so the actor follows the scope, not the subject).
-
-Same shape as the portfolio repo's `mcpserver/tools.py`; the scope filter and `read_only` are
-additions.
+`/mcp`는 평면 스코프 `editor`가 있어야 들어오고(`mcpserver.views`), `scope="news.admin"` 도구는
+토큰이 `admin`도 가졌을 때만 목록에 보이고 부를 수 있다. 편집자 도구는 토큰이 `admin`도 가졌든
+말든 항상
+`Actor.EDITOR`로 동작한다(Actor는 진입점이 정한다 — 키트 `Principal`에서 유도하지 않는다).
 """
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from typing import Protocol
-
 from pydantic import BaseModel, ConfigDict, Field
+from sandcorp_kit.mcp.registry import ToolContext
 
 from adapters.clock import get_clock
 from articles.models import Article
@@ -43,110 +38,14 @@ from core.admin_schemas import (
     SourceCreate,
     SourceOut,
 )
-from core.auth_adapter import AccessToken, Scope
-from mcpserver.jsontypes import JSON
+from core.kit_bridge import current_token
+from mcpserver.toolkit import ADMIN, ToolResult, tool
 from services import articles, collection, editor_runs, reading, sources
 from services import commentary as commentary_svc
 from services import posts as posts_svc
 from services import predictions as predictions_svc
-from services.articles import Actor, ArticleError
-from services.commentary import CommentaryError, PredictionIn
-from services.editor_runs import EditorRunError
-from services.posts import PostError
-from services.predictions import PredictionError
-from services.sources import SourceError
-
-type ToolResult = dict[str, JSON]
-
-SERVICE_ERRORS: tuple[type[Exception], ...] = (
-    ArticleError,
-    CommentaryError,
-    EditorRunError,
-    SourceError,
-    PostError,
-    PredictionError,
-)
-
-
-class ToolError(Exception):
-    """A tool-level failure; the message is shown to the MCP client."""
-
-
-class RegisteredTool(Protocol):
-    @property
-    def name(self) -> str: ...
-
-    @property
-    def scope(self) -> Scope: ...
-
-    def definition(self) -> dict[str, JSON]: ...
-
-    def call(self, token: AccessToken, arguments: dict[str, JSON]) -> ToolResult: ...
-
-
-@dataclass(frozen=True)
-class Tool[M: BaseModel]:
-    name: str
-    title: str
-    description: str
-    input_model: type[M]
-    handler: Callable[[AccessToken, M], ToolResult]
-    scope: Scope
-    read_only: bool
-
-    def definition(self) -> dict[str, JSON]:
-        schema: dict[str, JSON] = self.input_model.model_json_schema()
-        schema.pop("title", None)
-        return {
-            "name": self.name,
-            "title": self.title,
-            "description": self.description,
-            "inputSchema": schema,
-            "annotations": {"readOnlyHint": self.read_only},
-        }
-
-    def call(self, token: AccessToken, arguments: dict[str, JSON]) -> ToolResult:
-        args = self.input_model.model_validate(arguments)
-        try:
-            return self.handler(token, args)
-        except SERVICE_ERRORS as exc:
-            raise ToolError(str(exc)) from exc
-
-
-TOOLS: dict[str, RegisteredTool] = {}
-
-
-def tool[M: BaseModel](
-    name: str,
-    title: str,
-    description: str,
-    input_model: type[M],
-    *,
-    scope: Scope = "editor",
-    read_only: bool = False,
-) -> Callable[[Callable[[AccessToken, M], ToolResult]], Callable[[AccessToken, M], ToolResult]]:
-    def register(
-        handler: Callable[[AccessToken, M], ToolResult],
-    ) -> Callable[[AccessToken, M], ToolResult]:
-        if name in TOOLS:
-            raise ValueError(f"MCP tool {name!r} is registered twice")
-        TOOLS[name] = Tool(name, title, description, input_model, handler, scope, read_only)
-        return handler
-
-    return register
-
-
-def visible_tools(token: AccessToken) -> list[RegisteredTool]:
-    """The tools this token may see and call (registration order)."""
-    return [registered for registered in TOOLS.values() if registered.scope in token.scopes]
-
-
-def visible_tool(name: str, token: AccessToken) -> RegisteredTool | None:
-    registered = TOOLS.get(name)
-    if registered is None or registered.scope not in token.scopes:
-        return None
-    return registered
-
+from services.articles import Actor
+from services.commentary import PredictionIn
 
 # --- 입력 모델 ---
 
@@ -284,11 +183,13 @@ def _article(article: Article) -> ToolResult:
     NoInput,
     read_only=True,
 )
-def whoami(token: AccessToken, args: NoInput) -> ToolResult:
+def whoami(ctx: ToolContext, args: NoInput) -> ToolResult:
+    # 키트 `Principal`의 스코프는 매핑된 값(`news.*`)이고 `exp`가 없다 — 평면 원본은 토큰 문맥에서.
+    token = current_token()
     return {
         "sub": token.sub,
         "client_id": token.client_id,
-        "scopes": [scope for scope in sorted(token.scopes)],
+        "scopes": sorted(token.scopes),
         "expires_at": token.exp,
     }
 
@@ -309,7 +210,7 @@ def _clip(text: str) -> str:
     PageInput,
     read_only=True,
 )
-def list_pending_items(token: AccessToken, args: PageInput) -> ToolResult:
+def list_pending_items(ctx: ToolContext, args: PageInput) -> ToolResult:
     found = collection.list_pending_items(args.page, args.page_size)
     return {
         "total": found.total,
@@ -340,7 +241,7 @@ def list_pending_items(token: AccessToken, args: PageInput) -> ToolResult:
     ReadItemInput,
     read_only=True,
 )
-def read_item(token: AccessToken, args: ReadItemInput) -> ToolResult:
+def read_item(ctx: ToolContext, args: ReadItemInput) -> ToolResult:
     found = reading.read_item(args.item_id)
     return {
         "item_id": found["item_id"],
@@ -362,7 +263,7 @@ def read_item(token: AccessToken, args: ReadItemInput) -> ToolResult:
     DaysInput,
     read_only=True,
 )
-def list_recent_articles(token: AccessToken, args: DaysInput) -> ToolResult:
+def list_recent_articles(ctx: ToolContext, args: DaysInput) -> ToolResult:
     return {"articles": [_article(a) for a in articles.recent_articles(args.days)]}
 
 
@@ -374,7 +275,7 @@ def list_recent_articles(token: AccessToken, args: DaysInput) -> ToolResult:
     "그 기사를 알려 주는 오류가 난다.",
     CreateArticleInput,
 )
-def create_article(token: AccessToken, args: CreateArticleInput) -> ToolResult:
+def create_article(ctx: ToolContext, args: CreateArticleInput) -> ToolResult:
     article = articles.create_article(
         Actor.EDITOR,
         item_ids=args.item_ids,
@@ -398,8 +299,9 @@ def create_article(token: AccessToken, args: CreateArticleInput) -> ToolResult:
     "대표가 고친 제목·요약(title_by_owner·summary_by_owner)은 바꾸지 않고 나머지만 반영하며, "
     "무시한 칸 이름을 ignored_fields로 준다.",
     UpdateArticleInput,
+    idempotent=True,
 )
-def update_article(token: AccessToken, args: UpdateArticleInput) -> ToolResult:
+def update_article(ctx: ToolContext, args: UpdateArticleInput) -> ToolResult:
     article = articles.update_article(
         Actor.EDITOR,
         args.id,
@@ -419,8 +321,9 @@ def update_article(token: AccessToken, args: UpdateArticleInput) -> ToolResult:
     "문구에는 기사 url이 "
     "들어 있어야 한다. 대표가 이미 올린 포스트는 고칠 수 없다(오류).",
     UpsertPostDraftInput,
+    idempotent=True,
 )
-def upsert_post_draft(token: AccessToken, args: UpsertPostDraftInput) -> ToolResult:
+def upsert_post_draft(ctx: ToolContext, args: UpsertPostDraftInput) -> ToolResult:
     post = posts_svc.upsert_post_draft(Actor.EDITOR, args.article_id, args.channel, args.text)
     return {
         "id": post.pk,
@@ -437,8 +340,9 @@ def upsert_post_draft(token: AccessToken, args: UpsertPostDraftInput) -> ToolRes
     "추천이면서 게시된 기사의 AI 분석(배경·의미·낙관/회의 전망·지켜볼 신호·의견·예측 문장)을 "
     "만들거나 고친다(기사당 하나). 대표가 숨긴 분석은 덮어쓸 수 없다(오류).",
     UpsertCommentaryInput,
+    idempotent=True,
 )
-def upsert_commentary(token: AccessToken, args: UpsertCommentaryInput) -> ToolResult:
+def upsert_commentary(ctx: ToolContext, args: UpsertCommentaryInput) -> ToolResult:
     c = commentary_svc.upsert_commentary(
         Actor.EDITOR,
         args.article_id,
@@ -468,8 +372,9 @@ def upsert_commentary(token: AccessToken, args: UpsertCommentaryInput) -> ToolRe
     "게시·추천 변경",
     "기사의 게시·추천을 바꾼다. 대표가 admin에서 정한 값은 편집자가 바꿀 수 없다(오류).",
     SetFlagsInput,
+    idempotent=True,
 )
-def set_article_flags(token: AccessToken, args: SetFlagsInput) -> ToolResult:
+def set_article_flags(ctx: ToolContext, args: SetFlagsInput) -> ToolResult:
     article = articles.set_flags(
         Actor.EDITOR, args.id, published=args.published, featured=args.featured
     )
@@ -482,7 +387,7 @@ def set_article_flags(token: AccessToken, args: SetFlagsInput) -> ToolResult:
     "기사로 만들지 않을 미처리 수집물을 버린다. 기사에 묶인 수집물은 버릴 수 없다.",
     DiscardItemInput,
 )
-def discard_item(token: AccessToken, args: DiscardItemInput) -> ToolResult:
+def discard_item(ctx: ToolContext, args: DiscardItemInput) -> ToolResult:
     item = articles.discard_item(Actor.EDITOR, args.item_id)
     return {"id": item.pk, "status": item.status}
 
@@ -494,7 +399,7 @@ def discard_item(token: AccessToken, args: DiscardItemInput) -> ToolResult:
     NoInput,
     read_only=True,
 )
-def list_categories(token: AccessToken, args: NoInput) -> ToolResult:
+def list_categories(ctx: ToolContext, args: NoInput) -> ToolResult:
     return {"categories": [{"name": c.name, "slug": c.slug} for c in articles.list_categories()]}
 
 
@@ -503,9 +408,9 @@ def list_categories(token: AccessToken, args: NoInput) -> ToolResult:
     "분야 추가",
     "새 분야를 맨 뒤에 더하고 slug를 돌려준다. 같은 이름이 있으면 오류.",
     AddCategoryInput,
-    scope="admin",
+    scope=ADMIN,
 )
-def add_category(token: AccessToken, args: AddCategoryInput) -> ToolResult:
+def add_category(ctx: ToolContext, args: AddCategoryInput) -> ToolResult:
     category = articles.add_category(args.name)
     return {"name": category.name, "slug": category.slug}
 
@@ -518,7 +423,7 @@ def add_category(token: AccessToken, args: AddCategoryInput) -> ToolResult:
     "이때 실패로 닫고 그 id를 closed_run_ids로 준다.",
     NoInput,
 )
-def start_editor_run(token: AccessToken, args: NoInput) -> ToolResult:
+def start_editor_run(ctx: ToolContext, args: NoInput) -> ToolResult:
     run, closed_run_ids = editor_runs.start_run()
     return {
         "run_id": run.pk,
@@ -533,7 +438,7 @@ def start_editor_run(token: AccessToken, args: NoInput) -> ToolResult:
     "편집 실행을 끝내며 만든 기사·갱신한 기사·버린 수집물 건수와 메모를 보고한다.",
     FinishRunInput,
 )
-def finish_editor_run(token: AccessToken, args: FinishRunInput) -> ToolResult:
+def finish_editor_run(ctx: ToolContext, args: FinishRunInput) -> ToolResult:
     run = editor_runs.finish_run(
         args.run_id,
         created=args.created,
@@ -559,7 +464,7 @@ def finish_editor_run(token: AccessToken, args: FinishRunInput) -> ToolResult:
     "메모 전체는 2000자까지다.",
     AppendRunNoteInput,
 )
-def append_editor_run_note(token: AccessToken, args: AppendRunNoteInput) -> ToolResult:
+def append_editor_run_note(ctx: ToolContext, args: AppendRunNoteInput) -> ToolResult:
     run = editor_runs.append_run_note(args.run_id, args.note)
     return {"run_id": run.pk, "note": run.note}
 
@@ -617,10 +522,10 @@ def _dump(model: BaseModel) -> ToolResult:
     "소스 목록",
     "등록된 소스 전체: id·이름·종류·주소·HTML 규칙·켜짐·마지막 수집 결과·연속 실패 횟수.",
     NoInput,
-    scope="admin",
+    scope=ADMIN,
     read_only=True,
 )
-def list_sources(token: AccessToken, args: NoInput) -> ToolResult:
+def list_sources(ctx: ToolContext, args: NoInput) -> ToolResult:
     return {"sources": [_dump(SourceOut.of(s)) for s in sources.list_sources()]}
 
 
@@ -630,9 +535,9 @@ def list_sources(token: AccessToken, args: NoInput) -> ToolResult:
     "새 소스를 등록한다. 켜져 있으면 다음 수집부터 가져온다. html 소스는 html_rules"
     "(item·link·title·published, 선택 excerpt·image)가 필수이며 틀리면 오류.",
     SourceCreate,
-    scope="admin",
+    scope=ADMIN,
 )
-def create_source(token: AccessToken, args: SourceCreate) -> ToolResult:
+def create_source(ctx: ToolContext, args: SourceCreate) -> ToolResult:
     return _dump(SourceOut.of(sources.create_source(**args.model_dump())))
 
 
@@ -641,9 +546,10 @@ def create_source(token: AccessToken, args: SourceCreate) -> ToolResult:
     "소스 수정",
     "소스의 이름·종류·주소·HTML 규칙·켜짐을 고친다. 생략한 값은 그대로, 결과는 다시 검증한다.",
     UpdateSourceInput,
-    scope="admin",
+    scope=ADMIN,
+    idempotent=True,
 )
-def update_source(token: AccessToken, args: UpdateSourceInput) -> ToolResult:
+def update_source(ctx: ToolContext, args: UpdateSourceInput) -> ToolResult:
     fields = args.model_dump(exclude={"id"})
     return _dump(SourceOut.of(sources.update_source(args.id, **fields)))
 
@@ -653,9 +559,10 @@ def update_source(token: AccessToken, args: UpdateSourceInput) -> ToolResult:
     "소스 켜기·끄기",
     "소스를 켜거나 끈다. 꺼진 소스는 수집하지 않는다(수집물은 남는다).",
     SetSourceEnabledInput,
-    scope="admin",
+    scope=ADMIN,
+    idempotent=True,
 )
-def set_source_enabled(token: AccessToken, args: SetSourceEnabledInput) -> ToolResult:
+def set_source_enabled(ctx: ToolContext, args: SetSourceEnabledInput) -> ToolResult:
     return _dump(SourceOut.of(sources.set_source_enabled(args.id, args.enabled)))
 
 
@@ -665,9 +572,10 @@ def set_source_enabled(token: AccessToken, args: SetSourceEnabledInput) -> ToolR
     "분야의 이름·순서·slug를 고친다. slug는 new_slug를 줄 때만 바뀌고, "
     "옛 slug 링크는 새 slug로 301된다.",
     UpdateCategoryInput,
-    scope="admin",
+    scope=ADMIN,
+    idempotent=True,
 )
-def update_category(token: AccessToken, args: UpdateCategoryInput) -> ToolResult:
+def update_category(ctx: ToolContext, args: UpdateCategoryInput) -> ToolResult:
     category = articles.update_category(args.slug, **args.model_dump(exclude={"slug"}))
     return _dump(CategoryOut.of(category))
 
@@ -678,9 +586,10 @@ def update_category(token: AccessToken, args: UpdateCategoryInput) -> ToolResult
     "분야를 지운다. 분야의 기사도 함께 지운다 — "
     "기사가 있으면 confirm=true를 줘야 하고, 없으면 오류로 기사 수를 알려 준다.",
     DeleteCategoryInput,
-    scope="admin",
+    scope=ADMIN,
+    destructive=True,
 )
-def delete_category(token: AccessToken, args: DeleteCategoryInput) -> ToolResult:
+def delete_category(ctx: ToolContext, args: DeleteCategoryInput) -> ToolResult:
     count = articles.delete_category(args.slug, confirm=args.confirm)
     return {"deleted": args.slug, "deleted_articles": count}
 
@@ -690,9 +599,10 @@ def delete_category(token: AccessToken, args: DeleteCategoryInput) -> ToolResult
     "분야 순서",
     "모든 분야의 slug를 원하는 탭 순서대로 한 번씩 주어 순서를 정한다.",
     CategoryOrder,
-    scope="admin",
+    scope=ADMIN,
+    idempotent=True,
 )
-def reorder_categories(token: AccessToken, args: CategoryOrder) -> ToolResult:
+def reorder_categories(ctx: ToolContext, args: CategoryOrder) -> ToolResult:
     return {
         "categories": [_dump(CategoryOut.of(c)) for c in articles.reorder_categories(args.slugs)]
     }
@@ -703,9 +613,10 @@ def reorder_categories(token: AccessToken, args: CategoryOrder) -> ToolResult:
     "게시·추천 덮어쓰기",
     "대표로서 기사의 게시·추천을 정한다. 바꾼 값에는 덮어씀 표시가 남아 편집자가 되돌릴 수 없다.",
     SetFlagsAsOwnerInput,
-    scope="admin",
+    scope=ADMIN,
+    idempotent=True,
 )
-def set_article_flags_as_owner(token: AccessToken, args: SetFlagsAsOwnerInput) -> ToolResult:
+def set_article_flags_as_owner(ctx: ToolContext, args: SetFlagsAsOwnerInput) -> ToolResult:
     article = articles.set_flags(
         Actor.OWNER, args.id, published=args.published, featured=args.featured
     )
@@ -717,9 +628,10 @@ def set_article_flags_as_owner(token: AccessToken, args: SetFlagsAsOwnerInput) -
     "기사 제목·요약 수정",
     "대표로서 기사의 제목·요약을 고친다. 생략한 값은 그대로.",
     UpdateArticleAsOwnerInput,
-    scope="admin",
+    scope=ADMIN,
+    idempotent=True,
 )
-def update_article_as_owner(token: AccessToken, args: UpdateArticleAsOwnerInput) -> ToolResult:
+def update_article_as_owner(ctx: ToolContext, args: UpdateArticleAsOwnerInput) -> ToolResult:
     article = articles.update_article(Actor.OWNER, args.id, title=args.title, summary=args.summary)
     return _dump(ArticleOut.of(article))
 
@@ -730,10 +642,10 @@ def update_article_as_owner(token: AccessToken, args: UpdateArticleAsOwnerInput)
     "판정할 예측: 기한(due_date)이 due_before(기본 오늘 KST, 포함) 이전인 것을 기한 오래된 순으로. "
     "judged=false(기본)면 미평가만, true면 평가된 것만. 항목의 id를 judge_prediction에 넘긴다.",
     PredictionQuery,
-    scope="admin",
+    scope=ADMIN,
     read_only=True,
 )
-def list_predictions(token: AccessToken, args: PredictionQuery) -> ToolResult:
+def list_predictions(ctx: ToolContext, args: PredictionQuery) -> ToolResult:
     due_before = args.due_before or predictions_svc.today_of(get_clock().now())
     rows = predictions_svc.list_predictions(
         due_before=due_before, judged=args.judged, limit=args.limit
@@ -748,8 +660,9 @@ def list_predictions(token: AccessToken, args: PredictionQuery) -> ToolResult:
     "pending이면 미평가로 되돌린다. 공개 적중률은 판단 불가를 뺀 평가분으로 계산한다. "
     "note(300자)에는 근거 요약과 출처 URL을 적는다.",
     JudgePredictionInput,
-    scope="admin",
+    scope=ADMIN,
+    idempotent=True,
 )
-def judge_prediction(token: AccessToken, args: JudgePredictionInput) -> ToolResult:
+def judge_prediction(ctx: ToolContext, args: JudgePredictionInput) -> ToolResult:
     row = predictions_svc.judge_prediction(args.id, args.verdict, args.note, now=get_clock().now())
     return _dump(PredictionRowOut.of(row))

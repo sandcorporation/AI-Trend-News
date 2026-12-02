@@ -240,7 +240,7 @@ def test_list_predictions_filters_and_orders(
     ]
     assert claims(owner.ok("list_predictions", {"judged": True})) == ["평가됨"]
     assert claims(owner.ok("list_predictions", {"limit": 1})) == ["어제"]
-    assert "limit" in owner.fails("list_predictions", {"limit": 51})
+    assert "limit" in owner.invalid_args("list_predictions", {"limit": 51})
 
     editor = McpClient(client, token_signer.token(scope="editor"))
     assert "list_predictions" not in editor.tool_names()

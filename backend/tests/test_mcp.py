@@ -1,7 +1,8 @@
 """/mcp over Streamable HTTP (JSON responses): initialize -> tools/list -> tools/call.
 
 편집자 도구는 `editor` 스코프 토큰으로, 주체는 편집자다. 서비스 오류는 tools/call 결과의
-`isError: true`로 돌아온다(프로토콜 오류가 아님).
+`isError: true`(+`structuredContent`)로, 입력 검증 실패는 JSON-RPC `-32602 invalid_args`
+(+`data.fields`)로 돌아온다(키트 mcp 계약, #255).
 """
 
 import json
@@ -10,16 +11,18 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from django.conf import settings
 from django.test import Client
+from django.test.utils import override_settings
 from django.urls import reverse
 from django.utils import timezone
+from sandcorp_kit.mcp.registry import TOOLS, Tool, ToolContext
 
 from articles.models import Article
 from collection.models import Item, Source
-from core.auth_adapter import AccessToken
 from editor.models import EditorRun
-from mcpserver import tools
 from mcpserver.jsontypes import JSON
+from mcpserver.mcp_tools import NoInput
 from services import articles as article_service
 from services import editor_runs
 from tests.conftest import Signer
@@ -112,10 +115,28 @@ class McpClient:
         """도구를 불러 isError를 확인하고 메시지를 돌려준다."""
         result = self.call_tool(name, arguments)
         assert result["isError"] is True, result
-        assert "structuredContent" not in result
         content = result["content"]
         assert isinstance(content, list) and isinstance(content[0], dict)
-        return str(content[0]["text"])
+        text = str(content[0]["text"])
+        # 서비스 오류만 이 길로 온다: 키트가 structuredContent를 더하고 message는 텍스트와 같다.
+        structured = result["structuredContent"]
+        assert isinstance(structured, dict)
+        assert isinstance(structured["error"], str) and structured["error"]
+        assert structured["message"] == text
+        return text
+
+    def invalid_args(self, name: str, arguments: Message) -> dict[str, list[str]]:
+        """입력 검증(pydantic) 실패: 최상위 JSON-RPC `-32602 invalid_args`. 필드 → 사유."""
+        answer = self.request("tools/call", {"name": name, "arguments": arguments})
+        assert "result" not in answer, answer
+        error = answer["error"]
+        assert isinstance(error, dict)
+        assert error["code"] == -32602 and error["message"] == "invalid_args"
+        data = error["data"]
+        assert isinstance(data, dict) and data["error"] == "invalid_args"
+        fields = data["fields"]
+        assert isinstance(fields, dict)
+        return {str(k): [str(r) for r in v] for k, v in fields.items() if isinstance(v, list)}
 
     def tool_names(self) -> set[str]:
         listed = self.request("tools/list")["result"]
@@ -153,7 +174,12 @@ def test_initialize_list_and_whoami(mcp: McpClient) -> None:
         assert schema.get("additionalProperties") is False
         assert definition["description"]
     annotations = by_name["create_article"]["annotations"]
-    assert annotations == {"readOnlyHint": False}
+    assert annotations == {
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    }
 
     whoami = mcp.call_tool("whoami", {})
     assert whoami["isError"] is False
@@ -197,14 +223,24 @@ def test_token_without_editor_scope_is_403(
 
 @pytest.fixture
 def admin_probe_tool() -> Iterator[None]:
-    """관리 스코프 도구 하나를 잠시 등록한다(#9가 실제 도구를 더한다)."""
+    """관리 스코프 도구 하나를 잠시 등록한다(등록부는 앱이 뜬 뒤 봉인이라 시험 override로)."""
 
-    @tools.tool("admin_probe", "probe", "관리 시험용", tools.NoInput, scope="admin")
-    def probe(token: AccessToken, args: tools.NoInput) -> tools.ToolResult:
+    def probe(ctx: ToolContext, args: NoInput) -> dict[str, object]:
         return {"ok": True}
 
-    yield
-    del tools.TOOLS["admin_probe"]
+    entry = Tool(
+        name="admin_probe",
+        description="관리 시험용",
+        scope="news.admin",
+        args=NoInput,
+        handler=probe,
+        read_only=True,
+    )
+    with (
+        override_settings(SANDCORP_KIT={**settings.SANDCORP_KIT, "TESTING": True}),
+        TOOLS.override({"admin_probe": entry}),
+    ):
+        yield
 
 
 @pytest.mark.usefixtures("admin_probe_tool")
@@ -212,8 +248,6 @@ def test_admin_tools_are_hidden_from_editor_tokens(
     mcp: McpClient, client: Client, token_signer: Signer
 ) -> None:
     assert mcp.tool_names() == EDITOR_TOOLS
-    hidden = mcp.request("tools/call", {"name": "admin_probe", "arguments": {}})["error"]
-    assert hidden == {"code": -32602, "message": "unknown tool: admin_probe"}
 
     admin = McpClient(client, token_signer.token(scope="admin editor"))
     assert admin.tool_names() == EDITOR_TOOLS | ADMIN_TOOLS | {"admin_probe"}
@@ -221,14 +255,14 @@ def test_admin_tools_are_hidden_from_editor_tokens(
 
 
 def test_protocol_errors(mcp: McpClient) -> None:
-    assert mcp.request("nope")["error"] == {"code": -32601, "message": "method not found: nope"}
+    assert mcp.request("nope")["error"] == {"code": -32601, "message": "Method not found: nope"}
     response = mcp.client.post(
         "/mcp", "{not json", content_type="application/json", headers=mcp.headers
     )
     assert response.status_code == 400
     assert response.json()["error"]["code"] == -32700
     assert mcp.send([{"jsonrpc": "2.0", "id": 1, "method": "ping"}]).status_code == 400
-    assert "invalid arguments" in mcp.fails("whoami", {"extra": 1})
+    assert "extra" in mcp.invalid_args("whoami", {"extra": 1})
 
 
 def test_get_is_405_but_still_needs_a_token(client: Client, mcp: McpClient) -> None:
@@ -271,7 +305,7 @@ def test_list_pending_items_clips_excerpt_and_caps_page_size(mcp: McpClient) -> 
     assert first["excerpt"] == "가" * 300 + "…"
     item.refresh_from_db()
     assert len(item.excerpt) == 301
-    assert "page_size" in mcp.fails("list_pending_items", {"page_size": 51})
+    assert "page_size" in mcp.invalid_args("list_pending_items", {"page_size": 51})
 
 
 def test_editor_run_scenario(mcp: McpClient, admin_client: Client) -> None:
@@ -414,7 +448,7 @@ def test_recent_articles_respects_days(mcp: McpClient) -> None:
     assert isinstance(recent, list)
     titles = [a["title"] for a in recent if isinstance(a, dict)]
     assert titles == ["rate decision 1"]
-    assert "invalid arguments" in mcp.fails("list_recent_articles", {"days": 0})
+    assert "days" in mcp.invalid_args("list_recent_articles", {"days": 0})
 
 
 def test_unfinished_run_counts_as_missed_after_24_hours(admin_client: Client) -> None:

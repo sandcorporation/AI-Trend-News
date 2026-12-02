@@ -114,15 +114,18 @@ def ensure_owner_membership(user: User) -> tuple[Membership, bool, bool]:
 def seeded_membership(user: User) -> Membership | None:
     """읽기만 하는 빠른 길: 이미 시드된 소유자의 멤버십. 시드가 더 할 일이 있으면 None.
 
-    `FederatedSubject`가 있고, 멤버십이 있고, (활성이면) owner 역할 배정까지 있으면 `seed_owner`가
-    새로 만들 것이 없다 — 요청마다 시드(`sync_roles`의 UPDATE·행 잠금)를 돌리지 않으려고 쓴다.
-    비활성 멤버십은 시드가 되살리지도 배정하지도 않으므로 있는 그대로 돌려준다.
+    `(iss, sub)` `FederatedSubject` 행이 있고, 멤버십이 있고, (활성이면) owner 역할 배정까지 있으면
+    `seed_owner`가 새로 만들 것이 없다 — 요청마다 시드(`sync_roles`의 UPDATE·행 잠금)를 돌리지
+    않으려고 쓴다. 신원 행이 **다른 사용자**에 묶여 있어도 존재하면 이 길로 간다 — 시드는 다시
+    묶지 않으므로 요청마다 시드·경고 로그가 되풀이되지 않는다(불일치 로그는 시드가 신원 행을
+    만나는 처음 한 번뿐이다). 비활성 멤버십은 시드가 되살리지도 배정하지도 않으므로 있는 그대로
+    돌려준다.
     """
     membership = Membership.objects.filter(tenant=current_tenant(), user=user).first()
     if membership is None:
         return None
     bound = FederatedSubject.objects.filter(
-        iss=settings.AUTH_ISSUER, sub=settings.AUTH_OWNER_SUB, user=user
+        iss=settings.AUTH_ISSUER, sub=settings.AUTH_OWNER_SUB
     ).exists()
     if not bound:
         return None

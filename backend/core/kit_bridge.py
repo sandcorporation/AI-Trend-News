@@ -15,6 +15,7 @@
 규칙을 우회하게 되기 때문이다. `Principal`은 감사 행위자·스코프 확인용이다.
 """
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -22,6 +23,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from django.conf import settings
+from django.db import transaction
 from django.http import HttpRequest
 from sandcorp_authkit.django import BearerAuth
 from sandcorp_authkit.tokens import AccessToken as AuthkitAccessToken
@@ -35,6 +37,8 @@ from sandcorp_kit.perm.effective import delegated_scopes
 
 from core.kit_scopes import to_kit
 from core.kit_seed import owner_user, seed_owner, seeded_membership, seeding_as
+
+logger = logging.getLogger(__name__)
 
 type BridgeVia = Literal["api", "mcp"]
 
@@ -54,13 +58,13 @@ class CurrentToken:
 
     @classmethod
     def from_kit(cls, access: KitAccessToken) -> CurrentToken:
-        """키트 검증 경로(2차). 키트 선행 K-B가 보존하는 원본 `raw_scopes`를 쓴다 — 별칭이
-        적용된 `access.scopes`를 쓰면 평면 스코프가 사라진다. 아직 키트에 없으면 오류다."""
-        raw_scopes: frozenset[str] | None = getattr(access, "raw_scopes", None)
-        if raw_scopes is None:
-            raise TypeError("키트 AccessToken에 raw_scopes가 없다 — 키트 선행 K-B 이전 판")
+        """키트 검증 경로(2차). 키트 0.2.0이 보존하는 원본 `raw_scopes`를 쓴다 — `scope_map`이
+        적용된 `access.scopes`를 쓰면 평면 스코프가 사라진다."""
         return cls(
-            sub=access.sub, client_id=access.client_id, scopes=frozenset(raw_scopes), exp=access.exp
+            sub=access.sub,
+            client_id=access.client_id,
+            scopes=frozenset(access.raw_scopes),
+            exp=access.exp,
         )
 
 
@@ -93,8 +97,19 @@ def bind_request(request: HttpRequest, token: AuthkitAccessToken, *, via: Bridge
     # 이미 시드된 소유자의 요청(대부분)은 읽기만 한다 — UPDATE·INSERT·행 잠금 없이 멤버십을 얻는다.
     membership = None if created else seeded_membership(user)
     if membership is None:
-        with seeding_as(sub=token.sub, client_id=token.client_id, via=via):
-            seed_owner(user_created=created)
+        # 시드 실패가 검증된 토큰의 요청을 500으로 만들지 않는다(로그인 콜백과 같은 규칙):
+        # savepoint로 시드만 되돌리고 로그를 남긴 채 멤버십 없이(스코프 빈 집합) 진행한다. 복구는
+        # `manage.py seed_kit_owner`·다음 `post_migrate`.
+        try:
+            with (
+                seeding_as(sub=token.sub, client_id=token.client_id, via=via),
+                transaction.atomic(),
+            ):
+                seed_owner(user_created=created)
+        except Exception:
+            logger.exception(
+                "kit owner seed failed on bearer request; run `manage.py seed_kit_owner`"
+            )
         membership = Membership.objects.filter(tenant=current_tenant(), user=user).first()
     tenant = current_tenant()
     principal = Principal(
@@ -130,7 +145,8 @@ class BridgedBearerAuth(BearerAuth):
 def kit_access_token(token: AuthkitAccessToken) -> KitAccessToken:
     """authkit 토큰 → 키트 `AccessToken`(티켓 5의 키트 전송 어댑터용).
 
-    `jti`·`iat`·`exp`를 그대로 옮겨 감사·로그가 읽을 수 있게 한다.
+    `jti`·`iat`·`exp`를 그대로 옮겨 감사·로그가 읽을 수 있게 한다. 키트 0.2.0 규약대로 `scopes`는
+    매핑된 값(`news.*`), `raw_scopes`는 발급자 원본(평면 `admin`·`editor`·`login`)이다.
     """
     issuer = TrustedIssuer(
         iss=settings.AUTH_ISSUER,
@@ -141,7 +157,8 @@ def kit_access_token(token: AuthkitAccessToken) -> KitAccessToken:
         issuer=issuer,
         sub=token.sub,
         client_id=token.client_id,
-        scopes=token.scopes,
+        scopes=to_kit(token.scopes),
+        raw_scopes=frozenset(token.scopes),
         jti=token.jti,
         iat=token.iat,
         exp=token.exp,
