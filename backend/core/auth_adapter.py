@@ -17,6 +17,7 @@ from typing import Literal, get_args
 
 from django.conf import settings
 from django.contrib.auth import get_user_model, login
+from django.db import transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest, HttpResponseRedirect
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
@@ -40,6 +41,7 @@ from sandcorp_authkit.login import (
 from sandcorp_authkit.tokens import AccessToken, JwksCache, http_jwks_fetcher, owner_only
 
 from adapters.clock import get_clock
+from core.kit_seed import seed_owner
 
 __all__ = [
     "SCOPES",
@@ -184,5 +186,13 @@ def login_callback(request: HttpRequest) -> HttpResponse:
     if created or not (owner.is_staff and owner.is_superuser):
         owner.is_active = owner.is_staff = owner.is_superuser = True
         owner.save()
+    # 키트 신원·멤버십(멱등). 비활성 거절은 위에서 이미 끝났다. 1차에서는 시드 실패가
+    # 검증된 로그인을 막지 않는다 — savepoint로 시드만 되돌리고 로그를 남기면
+    # post_migrate·`seed_kit_owner`가 복구한다.
+    try:
+        with transaction.atomic():
+            seed_owner(user_created=created)
+    except Exception:
+        logger.exception("kit owner seed failed at login; run `manage.py seed_kit_owner`")
     login(request, owner, backend="django.contrib.auth.backends.ModelBackend")
     return HttpResponseRedirect(_safe_next(request, result.extra.get("next")))

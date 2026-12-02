@@ -1,5 +1,26 @@
+from typing import Any
+
 from django.apps import AppConfig
+from django.db.models.signals import post_migrate
+
+
+def _seed_kit_owner(using: str = "default", **_: Any) -> None:
+    """`migrate` 끝에 소유자 키트 신원을 보장한다(소유자 사용자가 아직 없으면 아무것도 안 함)."""
+    from django.db import connections
+    from sandcorp_kit.auth.models import FederatedSubject
+    from sandcorp_kit.core.models import Membership
+    from sandcorp_kit.perm.models import Role, RoleAssignment
+
+    from core.kit_seed import seed_owner
+
+    tables = {m._meta.db_table for m in (FederatedSubject, Membership, Role, RoleAssignment)}
+    if not tables <= set(connections[using].introspection.table_names()):
+        return  # `migrate core`처럼 키트 표가 아직 없는 부분 적용
+    seed_owner()
 
 
 class CoreConfig(AppConfig):
     name = "core"
+
+    def ready(self) -> None:
+        post_migrate.connect(_seed_kit_owner, sender=self, dispatch_uid="core.kit_seed")
