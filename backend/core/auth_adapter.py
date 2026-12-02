@@ -5,9 +5,13 @@
 admin 로그인 뷰(대표 계정 찾기·세션)만 둔다. 규칙 원본: sandcorp-auth
 `docs/resource-server-token-validation.md`.
 
-- ninja: `auth=scope_auth("admin")` — 통과하면 `request.auth`가 `AccessToken`.
-  API마다 `install_bearer_errors(api)`를 한 번 부른다.
-- 일반 Django 뷰: `@require_editor` — 뷰가 `(request, token)`을 받는다.
+- ninja: `auth=scope_auth("admin")` — 통과하면 `request.auth`가 `AccessToken`(켠 묶음은 키트
+  `AccessToken`). API마다 `install_bearer_errors(api)`를 한 번 부른다.
+- 일반 Django 뷰: `@require_editor` — 뷰가 `(request, token)`을 받는다(끈 묶음의 MCP 뷰).
+
+토큰 검증 스위치(#256): `settings.KIT_AUTH_ENABLED`(`config/kit_switch.py`)가 끈 묶음이면
+위의 authkit
+경로, 켠 묶음이면 키트 `BearerMiddleware`가 앞단에서 검증하고 `KitPrincipalAuth`가 스코프만 본다.
 """
 
 import functools
@@ -24,13 +28,15 @@ from django.http import HttpRequest, HttpResponse, HttpResponseBadRequest, HttpR
 from django.urls import reverse
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_GET
+from ninja import NinjaAPI
+from ninja.security.base import AuthBase
 from sandcorp_authkit.django import (
     AuthNotConfigured,
     BearerConfig,
-    install_bearer_errors,
     metadata_response,
     require_bearer,
 )
+from sandcorp_authkit.django import install_bearer_errors as _install_authkit_errors
 from sandcorp_authkit.login import (
     LoginConfig,
     LoginRejected,
@@ -42,7 +48,7 @@ from sandcorp_authkit.login import (
 from sandcorp_authkit.tokens import AccessToken, JwksCache, http_jwks_fetcher, owner_only
 
 from adapters.clock import get_clock
-from core.kit_bridge import BridgedBearerAuth, bind_request
+from core.kit_bridge import BridgedBearerAuth, KitPrincipalAuth, bind_request, install_kit_denied
 from core.kit_seed import seed_owner, seeding_as
 from services.audit import audit_write
 
@@ -110,9 +116,37 @@ def login_config() -> LoginConfig:
     )
 
 
-def scope_auth(scope: Scope) -> BridgedBearerAuth:
-    """ninja `auth=`용. `request.auth`는 authkit `AccessToken`이고 키트 `Principal`도 붙는다."""
-    return BridgedBearerAuth(scope, config=bearer_config)
+def install_bearer_errors(api: NinjaAPI) -> None:
+    """API마다 한 번: authkit 거절(끈 묶음)과 키트 묶음의 거절(`KitDenied`) 응답을 등록한다."""
+    _install_authkit_errors(api)
+    install_kit_denied(api)
+
+
+class SwitchedAuth(AuthBase):
+    """ninja `auth=`. 요청 때 `settings.KIT_AUTH_ENABLED`(설정 묶음, 프로세스 동안
+    고정)가 끈 묶음이면
+    authkit 검증 + 요청 브리지, 켠 묶음이면 `KitPrincipalAuth`를 부른다. 시험은
+    `override_settings`로
+    두 묶음을 모두 본다."""
+
+    openapi_type = "http"
+    openapi_scheme = "bearer"
+
+    def __init__(self, scope: Scope) -> None:
+        self.scope = scope
+        self._authkit = BridgedBearerAuth(scope, config=bearer_config)
+        self._kit = KitPrincipalAuth(scope)
+        super().__init__()
+
+    def __call__(self, request: HttpRequest) -> object:
+        return (self._kit if settings.KIT_AUTH_ENABLED else self._authkit)(request)
+
+
+def scope_auth(scope: Scope) -> SwitchedAuth:
+    """ninja `auth=`용. 끈 묶음: `request.auth`는 authkit `AccessToken`이고 키트
+    `Principal`도 붙는다.
+    켠 묶음: `request.auth`는 키트 `AccessToken`(핸들러는 읽지 않는다)."""
+    return SwitchedAuth(scope)
 
 
 _require_editor = require_bearer("editor", config=bearer_config)

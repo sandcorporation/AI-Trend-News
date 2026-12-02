@@ -184,6 +184,46 @@ def kit_issuer() -> Iterator[FakeIssuer]:
         yield issuer
 
 
+@pytest.fixture
+def kit_on(
+    settings: Any, kit_issuer: FakeIssuer, fake_jwks: FakeJwks, kit_clock: FixedClock
+) -> Iterator[None]:
+    """토큰 검증 스위치(#256)를 켠 묶음으로 바꾼다 — 설정 한 번 + 키트 가짜 발급자.
+
+    가짜 발급자가 authkit 시험 키로 서명·공개하므로 `token_signer.token()` 한 토큰이 두
+    묶음에서 모두
+    검증된다(같은 토큰으로 on·off를 비교하려는 시험용). 키트 JWKS 캐시는 시험마다 비운다.
+    """
+    from sandcorp_kit.auth.jwks import clear_jwks_caches
+
+    from config import kit_switch
+
+    clear_jwks_caches()
+    kit_issuer.key = fake_jwks.key.private
+    kit_issuer.kid = fake_jwks.key.kid
+    owned = {kit_switch.BOUNDARY, kit_switch.BEARER, kit_switch.SCOPE}
+    on = kit_switch.build(
+        on=True,
+        base_middleware=[m for m in settings.MIDDLEWARE if m not in owned],
+        issuer=settings.AUTH_ISSUER,
+        resource=settings.AUTH_RESOURCE,
+    )
+    settings.KIT_AUTH_ENABLED = True
+    settings.MIDDLEWARE = on.middleware
+    settings.SANDCORP_KIT = {**settings.SANDCORP_KIT, "AUTH": on.kit_auth}
+    settings.SILENCED_SYSTEM_CHECKS = on.silenced_checks
+    yield
+    clear_jwks_caches()
+
+
+@pytest.fixture(params=["off", "on"])
+def bundle(request: pytest.FixtureRequest) -> str:
+    """두 설정 묶음(`KIT_AUTH_ENABLED` 끔·켬)을 모두 도는 시험용. 값은 `"off"`·`"on"`."""
+    if request.param == "on":
+        request.getfixturevalue("kit_on")
+    return str(request.param)
+
+
 @pytest.fixture(autouse=True)
 def forget_committed_security_log_after() -> Iterator[None]:
     """키트 `record_security`는 별도 연결로 바로 커밋해 시험 롤백에 안 지워진다 — 그런 쓰기가 있었던

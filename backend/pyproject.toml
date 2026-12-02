@@ -34,7 +34,7 @@ package = false
 
 [tool.uv.sources]
 sandcorp-authkit = { git = "ssh://git@github.com/sandcorporation/sandcorp-auth.git", subdirectory = "clients/python", tag = "authkit-v0.2.0" }
-sandcorp-kit = { git = "ssh://git@github.com/sandcorporation/sandcorp-kit.git", subdirectory = "django", tag = "django-v0.2.0" }
+sandcorp-kit = { git = "ssh://git@github.com/sandcorporation/sandcorp-kit.git", subdirectory = "django", tag = "django-v0.4.0" }
 
 [tool.ruff]
 line-length = 100
