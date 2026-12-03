@@ -1,7 +1,7 @@
 """MCP를 키트 mcp로 옮긴 계약(#255): 전송·감사·응답 모양·도구 등록부.
 
-토큰 검증은 계속 authkit(`mcpserver.views`)이고 전송·도구는 키트다. 일반 도구 시나리오는
-`test_mcp.py`, 쓰기 경로 전수는 `test_kit_audit_paths.py`가 본다.
+토큰 검증은 키트 `BearerMiddleware`, 전송·도구도 키트다(`mcpserver.views`는 입구 스코프 확인만).
+일반 도구 시나리오는 `test_mcp.py`, 쓰기 경로 전수는 `test_kit_audit_paths.py`가 본다.
 """
 
 import json
@@ -282,7 +282,7 @@ def test_mcp_origin_rejected(client: Client, token_signer: Signer) -> None:
         "/mcp", json.dumps(ping), content_type="application/json",
         headers={"Origin": "https://evil.example"},
     )  # fmt: skip
-    assert anonymous.status_code == 401
+    assert anonymous.status_code == 403  # Origin 확인이 토큰 확인보다 앞이다(키트 전송)
 
 
 # --- whoami·토큰 문맥 ---
@@ -440,16 +440,18 @@ def test_initialize_serves_server_info_and_instructions(mcp: McpClient) -> None:
     )
 
 
-# --- 인증 경계(authkit, 키트 전송 앞) ---
+# --- 인증 경계(키트 `BearerMiddleware`·입구 스코프 확인) ---
 
 
-def test_unauthenticated_mcp_challenge_unchanged(client: Client) -> None:
-    meta = f"{settings.SITE_URL}/.well-known/oauth-protected-resource"
-    for method in (client.get, client.post):
-        response = method("/mcp")
-        assert response.status_code == 401
-        assert response["WWW-Authenticate"] == f'Bearer resource_metadata="{meta}"'
-        assert response.json() == {"error": "unauthorized"}
+def test_unauthenticated_mcp_challenge(client: Client) -> None:
+    """토큰 없는 POST는 키트 형식 401(`/mcp` 접미 메타데이터 주소)이고, GET은 메서드 검사가 앞서
+    405다."""
+    meta = f"{settings.SITE_URL}/.well-known/oauth-protected-resource/mcp"
+    assert client.get("/mcp").status_code == 405
+    response = client.post("/mcp")
+    assert response.status_code == 401
+    assert response["WWW-Authenticate"] == f'Bearer resource_metadata="{meta}"'
+    assert response.json()["error"] == "unauthenticated"
 
 
 @pytest.mark.parametrize("scope", ["login", "admin"])
@@ -472,7 +474,7 @@ def test_token_without_editor_scope_is_403_before_the_kit_transport(
         assert response.json() == {"error": "forbidden"}
 
 
-def test_mcp_end_to_end_over_authkit(mcp: McpClient) -> None:
+def test_mcp_end_to_end(mcp: McpClient) -> None:
     init = mcp.request("initialize", {"protocolVersion": "2025-06-18"})["result"]
     assert isinstance(init, dict) and init["protocolVersion"] == "2025-06-18"
     assert mcp.tool_names() == EDITOR_TOOLS

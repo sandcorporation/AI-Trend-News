@@ -8,7 +8,7 @@
 #
 # 시험 DB는 이 실행만의 MySQL 컨테이너(mysql:26.10.0, 같은 콜레이션)를 이 실행만의 네트워크에 띄운다 — 호스트 포트를
 # 열지 않아 다른 작업(make db의 15443 등)과 겹치지 않는다. 끝나면 컨테이너·네트워크·검사 이미지 태그를 지운다.
-# 비공개 의존성(sandcorp-authkit)은 BuildKit ssh로 받는다: GIT_SSH_KEY가 있으면 임시 ssh-agent, 없으면 현재 사용자의 agent.
+# git 의존성(sandcorp-kit)은 BuildKit ssh로 받는다: GIT_SSH_KEY가 있으면 임시 ssh-agent, 없으면 현재 사용자의 agent.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 

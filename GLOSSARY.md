@@ -121,7 +121,7 @@ _Avoid_: 로그, 변경 이력, LogEntry
 _Avoid_: 사용자, 계정
 
 **요청 브리지(Request bridge)**:
-sandcorp-auth 토큰을 authkit이 검증한 뒤 키트 `Principal`로 잇는 앱 코드(`core/kit_bridge.py`). 소유자 `User`·키트 신원·멤버십을 처음 요청에서 시드하고, 평면 스코프를 키트 스코프로 옮긴다.
+키트 `BearerMiddleware`가 검증한 sandcorp-auth 토큰을 앱이 읽는 자리(`core/kit_bridge.py`). 원본 평면 스코프·`exp`의 요청 범위 문맥(`current_token()`)과 `/api/admin/*`의 `KitPrincipalAuth`를 둔다. 소유자 `User`·키트 신원·멤버십의 시드는 `core/kit_seed.py`(첫 Bearer 훅·로그인 콜백)가 한다.
 _Avoid_: 미들웨어, 인증 래퍼
 
 **쓰기 경로 목록(Write-path ledger)**:

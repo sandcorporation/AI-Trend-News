@@ -5,7 +5,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from config import database, kit_switch
+from config import database
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -60,18 +60,21 @@ INSTALLED_APPS = [
     "posts",
 ]
 
-# 끈 묶음(지금 운영)의 미들웨어. 실제 `MIDDLEWARE`는 아래 `KIT_AUTH_ENABLED`가 정한다.
-_BASE_MIDDLEWARE = [
+# 키트 `CredentialBoundary`가 맨 앞(CSRF·세션보다 먼저 Bearer와 쿠키가 섞인 요청을 400으로 막는다).
+# 순서: Authentication → Audit → Bearer(토큰 검증) → Tenant → Scope.
+MIDDLEWARE = [
+    "sandcorp_kit.auth.middleware.CredentialBoundary",
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
-    # sandcorp-kit(#250): 감사 문맥 → 테넌트·세션 주체 순서(키트 예시와 같다). `ScopeMiddleware`·
-    # `BearerMiddleware`·`CredentialBoundary`는 `KIT_AUTH_ENABLED` 켠 묶음에서만 붙는다(#256).
+    # sandcorp-kit(#250·#258): 감사 문맥 → Bearer 검증 → 테넌트·세션 주체 → 유효 스코프.
     "sandcorp_kit.audit.middleware.AuditMiddleware",
+    "sandcorp_kit.auth.resource.BearerMiddleware",
     "sandcorp_kit.core.middleware.TenantMiddleware",
+    "sandcorp_kit.perm.effective.ScopeMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -146,21 +149,8 @@ AUTH_OWNER_SUB = env("AUTH_OWNER_SUB")
 AUTH_CLIENT_ID = env("AUTH_CLIENT_ID")
 AUTH_CLIENT_SECRET = env("AUTH_CLIENT_SECRET")
 
-# 토큰 검증 스위치(#256): 기본 꺼짐 = 지금 운영(authkit 검증). 켜면 키트 `BearerMiddleware`가
-# 검증한다. 요청 중 전환이 아니라 설정 묶음이다 — 바꾸고 web·scheduler를
-# 재시작한다(`config/kit_switch.py`).
-KIT_AUTH_ENABLED = kit_switch.enabled(env("KIT_AUTH_ENABLED"))
-_KIT_BUNDLE = kit_switch.build(
-    on=KIT_AUTH_ENABLED,
-    base_middleware=_BASE_MIDDLEWARE,
-    issuer=AUTH_ISSUER,
-    resource=AUTH_RESOURCE,
-)
-MIDDLEWARE = _KIT_BUNDLE.middleware
-
-# sandcorp-kit(#250). 1차: 설치·owner 시드·요청 브리지·감사·MCP 이전 — 토큰 검증은 스위치가 끈 동안
-# authkit이고 키트 `AuditMiddleware`·`TenantMiddleware`만 붙는다(MIDDLEWARE). 사용자는 소유자
-# 1인뿐이라 단일 테넌트(기본 테넌트는 처음 쓸 때
+# sandcorp-kit(#250·#258): 설치·owner 시드·요청 브리지·감사·MCP·토큰 검증(키트 `BearerMiddleware`).
+# 사용자는 소유자 1인뿐이라 단일 테넌트(기본 테넌트는 처음 쓸 때
 # 자동 생성). 역할은 기본 `owner`(스코프 `*`)만 쓴다.
 #
 # 파기 원장(#274): 파기마다 한 줄(모델·기본 키·정책 이름·동작·시각 — 개인정보 없음)을 DB 밖 추가
@@ -195,9 +185,35 @@ SANDCORP_KIT: dict[str, Any] = {
             }
         },
     },
+    # 토큰 검증(#258): sandcorp-auth 토큰을 자원 서버 모드로만 받는다. 기본 `["session"]`이면 외부
+    # 토큰을 전부 거절한다. `session`은 넣지 않는다 — 로그인은 앱 뷰(sandcorp-auth 코드
+    # 플로우, `core/auth_adapter.py`)가 하고 키트 세션 로그인 HTTP를 들이지 않는다.
+    "AUTH": {
+        "MODES": ["resource_server"],
+        "TRUSTED_ISSUERS": [
+            {
+                "iss": AUTH_ISSUER,
+                "jwks_uri": f"{AUTH_ISSUER}/.well-known/jwks.json",
+                "audience": AUTH_RESOURCE,
+                "algorithms": ["EdDSA"],
+                # sandcorp-auth는 `typ: JWT`로 서명한다(키트 기본 `at+jwt`가 아니다).
+                "typ": "jwt",
+                # 발급자의 평면 스코프 → 키트 스코프. 서로 포함하지 않는다(`core/kit_scopes.py`).
+                "scope_map": {
+                    "admin": "news.admin",
+                    "editor": "news.editor",
+                    "login": "news.login",
+                },
+            }
+        ],
+        "PROTECTED_PATHS": ["/mcp", "/api/admin/"],
+        # 첫 `Authorization: Bearer`의 소유자를 키트 사용자에 잇는 훅(`core/kit_seed.py`).
+        "ON_FIRST_FEDERATED_LOGIN": "core.kit_seed.first_federated_user",
+        # `ON_BEARER_REJECTED`는 키트 기본(없음) — 응답은 훅과 무관하게 같다.
+    },
     # 소유자 1인 사이트라 해시 사슬(행마다 앞 행 해시를 잇는 잠금 경합)이 필요 없다(#250).
     "AUDIT": {"HASH_CHAIN": False},
-    # MCP(#255): 전송·도구 레지스트리는 키트 mcp, 토큰 검증은 계속 authkit(`mcpserver.views`).
+    # MCP(#255): 전송·도구 레지스트리는 키트 mcp, 토큰 검증은 키트 `BearerMiddleware`.
     "MCP": {
         "RESOURCE": AUTH_RESOURCE,
         # `Origin` 헤더가 있는 요청만 이 목록을 본다(없으면 통과). claude.ai 커넥터가 보낼 수 있어
@@ -260,11 +276,6 @@ MAILERS = {"default": {"BACKEND": "sandcorp_kit.core.mail.GuardedBackend"}}
 # 키트 `kit_auth.W001`: 세션 쿠키 Secure. 운영은 프록시 뒤 https(SECURE_PROXY_SSL_HEADER)라
 # 안전하고 로컬 `DJANGO_DEBUG=1`은 http라 꺼 둔다.
 SESSION_COOKIE_SECURE = not DEBUG
-if _KIT_BUNDLE.kit_auth is not None:
-    SANDCORP_KIT["AUTH"] = _KIT_BUNDLE.kit_auth
-# `kit_auth.W005`(CredentialBoundary를 CSRF 앞에 두라)는 CSRF 미들웨어만 있으면 난다. 끈 묶음은
-# 그 미들웨어(세션+Bearer 400)를 들이지 않으므로 이 경고만 유예하고, 켠 묶음은 비운다.
-SILENCED_SYSTEM_CHECKS = _KIT_BUNDLE.silenced_checks
 
 # Collection (#28): items published more than this many days before collection are not stored as
 # Item (only SeenUrl), so a first run on a feed with years of archive does not flood the queue.

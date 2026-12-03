@@ -6,7 +6,6 @@ import pytest
 from django.core.management import call_command
 from django.test import Client
 from django.utils import timezone
-from sandcorp_authkit.testing import FixedClock
 
 from adapters.discord import FakeNotifier
 from articles.models import Commentary, Prediction
@@ -16,6 +15,7 @@ from services import commentary as commentary_svc
 from services import predictions as svc
 from services.articles import Actor
 from services.commentary import PredictionIn
+from tests.auth_fakes import FixedClock
 from tests.conftest import Signer
 from tests.test_admin_api_and_tools import Api, obj
 from tests.test_mcp import McpClient

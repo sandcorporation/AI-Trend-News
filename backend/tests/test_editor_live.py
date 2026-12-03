@@ -8,7 +8,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.test import override_settings
-from sandcorp_authkit.testing import FixedClock
 
 from adapters.anthropic import FakeLlm
 from adapters.clock import set_clock
@@ -26,6 +25,7 @@ from services.editor_classify import build_input
 from services.editor_reserve import reserved_item_ids
 from services.posts import article_url
 from services.retention import prune_items
+from tests.auth_fakes import FixedClock
 from tests.test_editor_commentary import analysed, featured_article, more_items
 from tests.test_editor_pipeline import KST, SHADOW, Pages, answer, categories, make_items, run
 from tests.test_editor_pipeline import written as write_reply

@@ -26,8 +26,7 @@ class CoreConfig(AppConfig):
     name = "core"
 
     def ready(self) -> None:
-        # 켠 묶음(`KIT_AUTH_ENABLED`)의 소유자 검사를 키트 검증에 등록한다. 끈 묶음은 키트 검증을
-        # 부르지 않으므로 등록해도 아무 일도 하지 않는다.
+        # 소유자 검사를 키트 토큰 검증에 등록한다(요청 경로·admin 로그인 콜백이 같은 검증을 쓴다).
         from core import kit_owner_check  # noqa: F401
 
         post_migrate.connect(_seed_kit_owner, sender=self, dispatch_uid="core.kit_seed")
