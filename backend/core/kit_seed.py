@@ -192,7 +192,7 @@ def _ensure_federated_subject(user: User, *, iss: str, sub: str) -> bool:
 
 
 def first_federated_user(access: AccessToken) -> User | None:
-    """키트 `AUTH["ON_FIRST_FEDERATED_LOGIN"]` 훅(#256, 켠 묶음). `FederatedSubject` 행이
+    """키트 `AUTH["ON_FIRST_FEDERATED_LOGIN"]` 훅(#256). `FederatedSubject` 행이
     없는 첫 토큰.
 
     소유자 토큰(`sub == AUTH_OWNER_SUB`, 발급자 `AUTH_ISSUER`)만 사용자를 내고 그 밖은 `None`(키트가

@@ -10,7 +10,6 @@ import pytest
 from django.core.management import call_command
 from django.test import override_settings
 from django.utils import timezone
-from sandcorp_authkit.testing import FixedClock
 
 from adapters.anthropic import BatchErrored, BatchExpired, FakeLlm, LlmError, Refusal, Truncated
 from adapters.clock import set_clock
@@ -22,6 +21,7 @@ from services import articles as svc
 from services import editor_batch
 from services.alerts import check_alerts
 from services.llm_pricing import cost_usd
+from tests.auth_fakes import FixedClock
 from tests.test_editor_pipeline import (
     Pages,
     answer,

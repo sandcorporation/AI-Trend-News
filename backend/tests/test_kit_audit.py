@@ -19,7 +19,6 @@ from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
-from sandcorp_authkit.testing import FixedClock
 
 from adapters.anthropic import FakeLlm
 from articles.models import Article, Category, Prediction
@@ -42,6 +41,7 @@ from tests.audit_support import (
     post_form,
     watch,
 )
+from tests.auth_fakes import FixedClock
 from tests.conftest import OWNER, Signer
 from tests.test_admin_api_and_tools import Api
 from tests.test_collection import make_source

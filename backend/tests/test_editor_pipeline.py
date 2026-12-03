@@ -15,7 +15,6 @@ from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.test import Client, override_settings
 from django.utils import timezone
-from sandcorp_authkit.testing import FixedClock
 
 from adapters.anthropic import (
     FakeLlm,
@@ -41,6 +40,7 @@ from services.editor_runs import start_run
 from services.editor_write import FETCHES_PER_RUN, RunReader
 from services.llm_pricing import UnknownModel, cost_usd
 from services.retention import prune_items
+from tests.auth_fakes import FixedClock
 
 pytestmark = pytest.mark.django_db
 

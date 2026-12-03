@@ -17,7 +17,7 @@ fi
 
 compose() { docker compose "$@"; }
 
-# sandcorp-authkit은 private 저장소다(빌드할 때만 필요). Jenkins는 GIT_SSH_KEY(키 파일 경로)를 주고, 로컬은 개발자의 ssh-agent를 쓴다.
+# git 의존성(sandcorp-kit)은 ssh 주소다(빌드할 때만 필요). Jenkins는 GIT_SSH_KEY(키 파일 경로)를 주고, 로컬은 개발자의 ssh-agent를 쓴다.
 if [ -z "${NEWS_IMAGE:-}" ] && [ -n "${GIT_SSH_KEY:-}" ]; then
   eval "$(ssh-agent -s)" >/dev/null
   trap 'ssh-agent -k >/dev/null 2>&1 || true' EXIT

@@ -11,7 +11,6 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.test import Client, override_settings
-from sandcorp_authkit.testing import FixedClock
 
 from adapters.anthropic import FakeLlm, Refusal
 from adapters.clock import set_clock
@@ -27,6 +26,7 @@ from services.commentary import PredictionIn
 from services.editor_compare import compare
 from services.editor_runs import start_run
 from services.posts import article_url, with_article_link
+from tests.auth_fakes import FixedClock
 from tests.test_editor_pipeline import (
     KST,
     SHADOW,

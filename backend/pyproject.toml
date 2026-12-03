@@ -13,7 +13,6 @@ dependencies = [
     "gunicorn>=26.2.0",
     "mysqlclient>=2.3.0",
     "pillow>=13.0.0",
-    "sandcorp-authkit[django]",
     "sandcorp-kit[auth,mcp,privacy]",
     "sentry-sdk[django]>=2.74.0",
     "whitenoise>=6.12.0",
@@ -33,7 +32,6 @@ dev = [
 package = false
 
 [tool.uv.sources]
-sandcorp-authkit = { git = "ssh://git@github.com/sandcorporation/sandcorp-auth.git", subdirectory = "clients/python", tag = "authkit-v0.2.0" }
 sandcorp-kit = { git = "ssh://git@github.com/sandcorporation/sandcorp-kit.git", subdirectory = "django", tag = "django-v0.4.0" }
 
 [tool.ruff]

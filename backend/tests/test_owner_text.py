@@ -3,13 +3,13 @@
 import pytest
 from django.test import Client
 from django.urls import reverse
-from sandcorp_authkit.testing import FixedClock
 
 from adapters.anthropic import FakeLlm
 from articles.models import Article
 from editor.models import EditorCall
 from services import articles as svc
 from services.articles import Actor
+from tests.auth_fakes import FixedClock
 from tests.conftest import Signer
 from tests.test_admin_api_and_tools import Api, api, obj
 from tests.test_commentary_admin import change_form_data

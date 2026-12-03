@@ -7,10 +7,10 @@ from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from sandcorp_authkit.testing import FixedClock
 
 from articles.models import Article, ArticleView, Commentary
 from services import articles as svc
+from tests.auth_fakes import FixedClock
 from tests.test_public_site import make_article
 
 pytestmark = pytest.mark.django_db

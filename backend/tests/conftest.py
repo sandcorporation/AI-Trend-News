@@ -6,6 +6,7 @@ Fake adapters get registered here as they appear.
 
 import os
 import resource
+import secrets
 import time
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass
@@ -16,12 +17,13 @@ import pytest
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.test import Client, override_settings
-from sandcorp_authkit.testing import FakeJwks, FakeTokenEndpoint, FixedClock
 from sandcorp_kit.audit.security import separate_writes
 from sandcorp_kit.audit.testing import forget_committed_security_log
+from sandcorp_kit.auth.jwks import clear_jwks_caches
 from sandcorp_kit.auth.outbound import use_network
 from sandcorp_kit.auth.testing import FakeIssuer
 from sandcorp_kit.core.clock import use_clock
+from sandcorp_kit.core.ids import use_ids
 from sandcorp_kit.core.models import Membership
 
 from adapters.anthropic import FakeLlm, set_llm
@@ -32,6 +34,7 @@ from adapters.portfolio import FakeGateway, set_gateway
 from core import auth_adapter
 from core.vite import _read_manifest
 from services import runtime_settings
+from tests.auth_fakes import FakeJwks, FakeTokenEndpoint, FixedClock
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -83,7 +86,7 @@ def html_bytes() -> bytes:
     return (FIXTURES / "news-list.html").read_bytes()
 
 
-# --- sandcorp-auth (토큰 검증·admin 로그인): 가짜는 `sandcorp_authkit.testing`, 네트워크 없음 ---
+# --- sandcorp-auth(토큰 검증·admin 로그인): 가짜는 `tests/auth_fakes.py`·키트 가짜 발급자 ---
 
 NEWS_RESOURCE = "https://news.sandcorp.co.kr/mcp"
 OWNER = "owner"  # config.test_settings의 AUTH_OWNER_SUB
@@ -109,7 +112,7 @@ class Signer:
 
 @pytest.fixture
 def frozen_clock() -> Iterator[FixedClock]:
-    """저장소 시계 등록 지점(토큰 만료·JWKS 캐시가 읽는다)에 고정 시계를 끼운다."""
+    """저장소 시계 등록 지점(admin 로그인 시도 만료 등)에 고정 시계를 끼운다."""
     clock = FixedClock()
     previous = set_clock(clock)
     yield clock
@@ -117,12 +120,40 @@ def frozen_clock() -> Iterator[FixedClock]:
 
 
 @pytest.fixture(autouse=True)
-def fake_jwks(frozen_clock: FixedClock, monkeypatch: pytest.MonkeyPatch) -> FakeJwks:
-    """JWKS 캐시를 `진짜 JwksCache(가짜 JWKS 엔드포인트, 고정 시계)`로 바꾼다."""
-    fake = FakeJwks()
-    cache = fake.cache(frozen_clock)
-    monkeypatch.setattr(auth_adapter, "jwks_cache", lambda: cache)
-    return fake
+def fake_jwks() -> FakeJwks:
+    """sandcorp-auth의 시험용 서명 키. 공개 JWKS는 `kit_issuer`가 내준다."""
+    return FakeJwks()
+
+
+class MonotonicUlids:
+    """키트 ULID의 뒤 80비트(`token_bytes(10)`)를 호출 순서대로 늘어나는 수로 낸다. 키트 시계가
+    고정이면 앞 48비트(밀리초)가 같아 같은 순간에 만든 감사 이벤트 id의 순서가 무작위가 되기
+    때문이다 — 시험이 `order_by("id")`로 생성 순서를 읽는다. 다른 길이의 난수는 진짜다."""
+
+    _next = 0
+
+    def token_bytes(self, nbytes: int) -> bytes:
+        if nbytes != 10:
+            return secrets.token_bytes(nbytes)
+        MonotonicUlids._next += 1
+        return MonotonicUlids._next.to_bytes(10)
+
+
+@pytest.fixture(autouse=True)
+def kit_issuer(frozen_clock: FixedClock, fake_jwks: FakeJwks) -> Iterator[FakeIssuer]:
+    """키트 검증 경로의 가짜 발급자: 키트의 바깥 호출(JWKS)이 이 가짜 네트워크로만 나가고 키트
+    시계는 `frozen_clock`이다. 공개 키는 `fake_jwks`(`token_signer`가 서명하는 키)를 낸다 — 그
+    토큰이 키트 검증을 통과한다. 키트 JWKS 캐시는 시험마다 비운다."""
+    issuer = FakeIssuer(
+        settings.AUTH_ISSUER,
+        f"{settings.AUTH_ISSUER}/.well-known/jwks.json",
+        audience=NEWS_RESOURCE,
+    )
+    issuer.jwks = lambda: fake_jwks.document  # type: ignore[method-assign]  # 서명 키와 같은 문서
+    clear_jwks_caches()
+    with use_network(issuer.network), use_clock(frozen_clock), use_ids(MonotonicUlids()):
+        yield issuer
+    clear_jwks_caches()
 
 
 @pytest.fixture
@@ -140,16 +171,6 @@ def fake_auth_server(
     )
     monkeypatch.setattr(auth_adapter, "token_transport", lambda: server)
     return server
-
-
-# --- sandcorp-kit(#250): 기존 authkit 픽스처는 그대로 두고 옆에 더한다 ---
-
-
-@pytest.fixture
-def kit_clock(frozen_clock: FixedClock) -> Iterator[FixedClock]:
-    """키트가 읽는 시계(`sandcorp_kit.core.clock`)에 같은 고정 시계를 꽂는다(autouse 아님)."""
-    with use_clock(frozen_clock):
-        yield frozen_clock
 
 
 @pytest.fixture
@@ -170,58 +191,6 @@ def owner_client(client: Client, owner_membership: tuple[Any, Membership]) -> Cl
     user.save()
     client.force_login(user)
     return client
-
-
-@pytest.fixture
-def kit_issuer() -> Iterator[FakeIssuer]:
-    """2차용: 키트 검증 경로의 가짜 발급자. 키트의 바깥 호출이 이 가짜 네트워크로만 나간다."""
-    issuer = FakeIssuer(
-        settings.AUTH_ISSUER,
-        f"{settings.AUTH_ISSUER}/.well-known/jwks.json",
-        audience=NEWS_RESOURCE,
-    )
-    with use_network(issuer.network):
-        yield issuer
-
-
-@pytest.fixture
-def kit_on(
-    settings: Any, kit_issuer: FakeIssuer, fake_jwks: FakeJwks, kit_clock: FixedClock
-) -> Iterator[None]:
-    """토큰 검증 스위치(#256)를 켠 묶음으로 바꾼다 — 설정 한 번 + 키트 가짜 발급자.
-
-    가짜 발급자가 authkit 시험 키로 서명·공개하므로 `token_signer.token()` 한 토큰이 두
-    묶음에서 모두
-    검증된다(같은 토큰으로 on·off를 비교하려는 시험용). 키트 JWKS 캐시는 시험마다 비운다.
-    """
-    from sandcorp_kit.auth.jwks import clear_jwks_caches
-
-    from config import kit_switch
-
-    clear_jwks_caches()
-    kit_issuer.key = fake_jwks.key.private
-    kit_issuer.kid = fake_jwks.key.kid
-    owned = {kit_switch.BOUNDARY, kit_switch.BEARER, kit_switch.SCOPE}
-    on = kit_switch.build(
-        on=True,
-        base_middleware=[m for m in settings.MIDDLEWARE if m not in owned],
-        issuer=settings.AUTH_ISSUER,
-        resource=settings.AUTH_RESOURCE,
-    )
-    settings.KIT_AUTH_ENABLED = True
-    settings.MIDDLEWARE = on.middleware
-    settings.SANDCORP_KIT = {**settings.SANDCORP_KIT, "AUTH": on.kit_auth}
-    settings.SILENCED_SYSTEM_CHECKS = on.silenced_checks
-    yield
-    clear_jwks_caches()
-
-
-@pytest.fixture(params=["off", "on"])
-def bundle(request: pytest.FixtureRequest) -> str:
-    """두 설정 묶음(`KIT_AUTH_ENABLED` 끔·켬)을 모두 도는 시험용. 값은 `"off"`·`"on"`."""
-    if request.param == "on":
-        request.getfixturevalue("kit_on")
-    return str(request.param)
 
 
 @pytest.fixture(autouse=True)

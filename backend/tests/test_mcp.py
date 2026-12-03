@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 # 유효한 토큰은 요청 브리지(#253)가 소유자 사용자·멤버십을 시드하므로 모든 시험이 DB를 쓴다.
 pytestmark = pytest.mark.django_db
 
-META = "https://news.sandcorp.co.kr/.well-known/oauth-protected-resource"
+META = "https://news.sandcorp.co.kr/.well-known/oauth-protected-resource/mcp"
 EDITOR_TOOLS = {
     "upsert_commentary",
     "read_item",
@@ -265,8 +265,8 @@ def test_protocol_errors(mcp: McpClient) -> None:
     assert "extra" in mcp.invalid_args("whoami", {"extra": 1})
 
 
-def test_get_is_405_but_still_needs_a_token(client: Client, mcp: McpClient) -> None:
-    assert client.get("/mcp").status_code == 401
+def test_get_is_405_with_or_without_a_token(client: Client, mcp: McpClient) -> None:
+    assert client.get("/mcp").status_code == 405  # 키트 전송은 메서드 검사가 토큰 검사보다 앞이다
     response = client.get("/mcp", headers=mcp.headers)
     assert response.status_code == 405
     assert response["Allow"] == "POST"

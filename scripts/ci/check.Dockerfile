@@ -4,7 +4,7 @@
 FROM node:24-bookworm-slim AS node
 
 FROM python:3.14-slim
-# build-essential·pkg-config·libmysqlclient: mysqlclient 컴파일. git·openssh-client: 비공개 의존성 sandcorp-authkit(ssh).
+# build-essential·pkg-config·libmysqlclient: mysqlclient 컴파일. git·openssh-client: git 의존성 sandcorp-kit(ssh).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends build-essential pkg-config default-libmysqlclient-dev git openssh-client make \
  && rm -rf /var/lib/apt/lists/*

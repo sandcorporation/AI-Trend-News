@@ -5,9 +5,9 @@ from django.core.management import call_command
 from django.db import connection
 from django.db.utils import OperationalError
 from django.test import Client
-from sandcorp_authkit.testing import FixedClock
 
 from services import heartbeat
+from tests.auth_fakes import FixedClock
 
 
 def _refuse_db(monkeypatch: pytest.MonkeyPatch) -> None:

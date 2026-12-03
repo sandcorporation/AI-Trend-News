@@ -7,7 +7,6 @@ import pytest
 from bs4 import BeautifulSoup
 from django.core.management import call_command
 from django.test import Client, override_settings
-from sandcorp_authkit.testing import FixedClock
 
 from adapters.portfolio import (
     FakeGateway,
@@ -17,6 +16,7 @@ from adapters.portfolio import (
 )
 from inquiries.models import Inquiry, SubmitAttempt
 from services.scheduler import COMMANDS
+from tests.auth_fakes import FixedClock
 
 pytestmark = pytest.mark.django_db
 
