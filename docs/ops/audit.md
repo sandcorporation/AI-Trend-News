@@ -153,7 +153,7 @@
 - **admin 로그인**: 키트 세션 로그인이 아니라 앱 뷰(`core/auth_adapter.py`의 `login_start`/`login_callback`)가 sandcorp-auth 코드 플로우를 직접 한다(PKCE S256). 받은 액세스 토큰은 같은 키트 검증·소유자 검사로 확인한다.
 - **확인**: 위 「배포 뒤 확인」의 `whoami`·`/api/admin/sources`·claude.ai 커넥터 `tools/list`·편집 루틴 1회, 그리고
   `SecurityEvent`의 `auth.token.rejected` 사유 분포(소유자 토큰이 `audience`·`typ`로 거절되면 `TRUSTED_ISSUERS` 값이 틀린 것).
-- **되돌리기**: main에 revert PR. 급하면 Jenkins `ROLLBACK_SHA`로 이미 게시된 이미지만 배포한다(옛 이미지는 `KIT_AUTH_ENABLED` 값을 읽는다 — 운영 `.env`에 `KIT_AUTH_ENABLED=1` 줄이 남아 있으면 옛 이미지로 롤백해도 키트 묶음 그대로이고, 줄을 지웠으면 authkit 검증으로 돌아가 `/mcp` 401 메타데이터 주소·`GET /mcp` 405·세션+Bearer 400 응답이 바뀐다. 그래서 줄은 롤백 창(다음 배포 몇 번)이 지난 뒤에 따로 지운다. 소유자 재로그인은 필요 없다).
+- **되돌리기**: main에 revert PR. 급하면 Jenkins `ROLLBACK_SHA`로 이미 게시된 이미지만 배포한다(옛 이미지는 `KIT_AUTH_ENABLED` 값을 읽는다 — 운영 `.env`에 `KIT_AUTH_ENABLED=1` 줄이 남아 있으면 옛 이미지로 롤백해도 키트 묶음 그대로이고, 줄을 지웠으면 authkit 검증으로 돌아가 `/mcp` 401 메타데이터 주소·`GET /mcp` 405·세션+Bearer 400 응답이 바뀐다. 그래서 줄은 롤백 창(다음 배포 몇 번) 동안 남겨 두고, 그 뒤 운영 담당(대장)이 `.env`에서 따로 지운다(코드는 이 값을 읽지 않으니 지워도 동작이 안 바뀐다). 소유자 재로그인은 필요 없다).
 
 ## 배포 뒤 확인
 
