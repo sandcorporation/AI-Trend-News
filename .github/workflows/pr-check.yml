@@ -30,9 +30,35 @@ env:
   PNPM_VERSION: "11.25.0"
 
 jobs:
+  # 바뀐 파일이 전부 문서면 무거운 잡을 건너뛴다(#291). 문서의 정의는 scripts/ci/plan.sh 한 곳.
+  # push(main)·workflow_call·수동 실행, 목록을 못 구한 경우는 모두 전체(heavy=true).
+  plan:
+    name: 검사 계획
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      heavy: ${{ steps.plan.outputs.heavy }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 계획
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" = "pull_request" ] && [ -n "$BASE_REF" ]; then
+            bash scripts/ci/plan.sh "origin/$BASE_REF"
+          else
+            echo "heavy=true" | tee -a "$GITHUB_OUTPUT"
+          fi
+
   migrate-guard:
     name: 파괴적 migrate
-    if: github.event_name == 'pull_request'
+    needs: plan
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.outputs.heavy != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -52,6 +78,8 @@ jobs:
 
   frontend:
     name: frontend
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.heavy != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -88,6 +116,8 @@ jobs:
 
   backend:
     name: backend
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.heavy != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -186,3 +216,32 @@ jobs:
       - name: pytest
         working-directory: backend
         run: uv run pytest -q
+
+  # 건너뜀(문서만)과 실패를 가르는 마지막 판정. 필수 검사 이름(backend·frontend·파괴적 migrate)은 그대로다.
+  verdict:
+    name: PR 검사 판정
+    needs: [plan, migrate-guard, frontend, backend]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: 판정
+        env:
+          HEAVY: ${{ needs.plan.outputs.heavy }}
+          PLAN: ${{ needs.plan.result }}
+          MIGRATE: ${{ needs.migrate-guard.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+          BACKEND: ${{ needs.backend.result }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          echo "plan=$PLAN heavy=$HEAVY migrate=$MIGRATE frontend=$FRONTEND backend=$BACKEND"
+          if [ "$PLAN" = "success" ] && [ "$HEAVY" = "false" ]; then
+            for r in "$MIGRATE" "$FRONTEND" "$BACKEND"; do
+              [ "$r" = "skipped" ] || { echo "::error::문서만 바뀐 PR인데 잡이 돌았다: $r"; exit 1; }
+            done
+            echo "문서만 바뀜 — 무거운 잡 건너뜀"; exit 0
+          fi
+          [ "$FRONTEND" = "success" ] && [ "$BACKEND" = "success" ] || { echo "::error::frontend·backend가 성공이 아니다"; exit 1; }
+          if [ "$EVENT" = "pull_request" ]; then
+            [ "$MIGRATE" = "success" ] || { echo "::error::파괴적 migrate가 성공이 아니다"; exit 1; }
+          fi
