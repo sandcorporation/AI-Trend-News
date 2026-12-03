@@ -293,3 +293,58 @@ def test_exchange_uses_client_secret_basic_and_pkce(
     assert exchange.form["grant_type"] == "authorization_code"
     assert exchange.form["code"] == callback["code"]
     assert len(exchange.form["code_verifier"]) >= 43
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("state", ["", None], ids=["empty", "missing"])
+def test_callback_with_an_empty_state_is_refused_before_comparing(
+    client: Client, fake_auth_server: FakeTokenEndpoint, state: str | None
+) -> None:
+    """질의 state가 비었거나 없으면 시도의 state와 비교하기 전에 400이고 교환하지 않는다."""
+    start_login(client)
+    query = {"code": "c"} if state is None else {"code": "c", "state": state}
+
+    assert client.get("/auth/callback", query).status_code == 400
+    assert fake_auth_server.requests == []
+
+
+@pytest.mark.django_db
+def test_callback_with_an_empty_attempt_state_is_refused(
+    client: Client, fake_auth_server: FakeTokenEndpoint
+) -> None:
+    """세션 시도의 state가 비어 있어도(빈 질의 state와 같다고 통과하지 않는다) 400."""
+    start_login(client)
+    session = client.session
+    session["news.login_attempt"] = {**session["news.login_attempt"], "state": ""}
+    session.save()
+
+    assert client.get("/auth/callback", {"code": "c", "state": ""}).status_code == 400
+    assert fake_auth_server.requests == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "claim",
+    ["expired", "aud", "iss"],
+)
+def test_callback_refuses_an_expired_or_foreign_access_token(
+    client: Client,
+    fake_auth_server: FakeTokenEndpoint,
+    frozen_clock: FixedClock,
+    claim: str,
+) -> None:
+    """만료·다른 aud·다른 iss 액세스 토큰은 서명이 맞아도 거절한다 — 사용자도 만들지 않는다."""
+    overrides: dict[str, object] = {
+        "expired": {"exp": int(frozen_clock.now().timestamp()) - 31},
+        "aud": {"aud": "https://other.example/mcp"},
+        "iss": {"iss": "https://evil.example"},
+    }[claim]  # type: ignore[assignment]
+    callback = fake_auth_server.approve(
+        start_login(client), sub="owner", access_overrides=overrides
+    )
+
+    response = client.get("/auth/callback", callback)
+
+    assert response.status_code == 403
+    assert "_auth_user_id" not in client.session
+    assert not get_user_model().objects.exists()

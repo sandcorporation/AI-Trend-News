@@ -7,7 +7,8 @@
   `install_bearer_errors(api)`를 한 번 부른다.
 - 보호 리소스 메타데이터(`protected_resource_metadata`, RFC 9728).
 - admin 로그인(`login_start`/`login_callback`): sandcorp-auth 기밀 클라이언트 코드 플로우
-  (PKCE S256). `/token` 호출은 이 파일이 하고(`token_transport` 자리로 시험이 바꾼다), 받은
+  (PKCE S256; nonce는 인가 요청에 보내기만 하고 세션에 두지 않는다 — ID 토큰은 보지 않는다).
+  `/token` 호출은 이 파일이 하고(`token_transport` 자리로 시험이 바꾼다), 받은
   액세스 토큰은 키트 `validate_access_token`(서명·`aud`·만료 + 소유자 검사
   `core/kit_owner_check.py`)으로 확인한다.
 """
@@ -229,13 +230,21 @@ def _complete_login(request: HttpRequest) -> LoginResult:
 
     순서: 설정 → 시도 꺼내기(뒤가 실패해도 이미 지워짐) → `state`(상수 시간) → 시도 나이 ≤ 600초 →
     `error` → `code` → 교환 → 액세스 토큰(키트 검증 + 소유자 검사 + `login` 스코프 + 이 클라이언트).
+    콜백에 온 ID 토큰은 무시하고 신원은 액세스 토큰 검증
+    (iss·aud·exp·client_id·스코프·소유자)으로 정한다.
     """
     if not _config_complete():
         raise LoginRejected("config")
     attempt = request.session.pop(ATTEMPT_SESSION_KEY, None)
     query = request.GET.dict()
-    if not isinstance(attempt, dict) or not hmac.compare_digest(
-        query.get("state", "").encode(), str(attempt.get("state", "")).encode()
+    expected = attempt.get("state") if isinstance(attempt, dict) else None
+    given = query.get("state")
+    if (
+        not isinstance(attempt, dict)
+        or not isinstance(expected, str)
+        or not expected
+        or not given
+        or not hmac.compare_digest(given.encode(), expected.encode())
     ):
         logger.info("operator login: no attempt or state mismatch")
         raise LoginRejected("state")
@@ -278,7 +287,7 @@ def _safe_next(request: HttpRequest, value: object) -> str:
 
 @require_GET
 def login_start(request: HttpRequest) -> HttpResponse:
-    """state·PKCE·nonce를 세션에 두고 sandcorp-auth 인가 엔드포인트로 보낸다."""
+    """state·PKCE를 세션에 두고 sandcorp-auth 인가 엔드포인트로 보낸다(nonce는 보내기만 한다)."""
     if request.user.is_active and request.user.is_staff:
         return HttpResponseRedirect(_safe_next(request, request.GET.get("next", "")))
     if not _config_complete():
