@@ -6,10 +6,10 @@ from django.core.cache import cache
 from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
-from sandcorp_authkit.testing import FixedClock
 
 from articles.models import Article, Commentary, Prediction
 from services import articles as svc
+from tests.auth_fakes import FixedClock
 from tests.test_public_site import make_article
 
 pytestmark = pytest.mark.django_db

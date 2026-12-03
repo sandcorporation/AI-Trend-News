@@ -8,10 +8,10 @@ from django.db.utils import OperationalError
 from django.http.response import HttpResponseBase
 from django.test import Client, RequestFactory
 from pytest_django import DjangoAssertNumQueries
-from sandcorp_authkit.testing import FixedClock
 
 from config import urls
 from services import articles as svc
+from tests.auth_fakes import FixedClock
 from tests.test_public_site import make_article
 
 pytestmark = pytest.mark.django_db

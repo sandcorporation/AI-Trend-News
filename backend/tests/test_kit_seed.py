@@ -11,7 +11,6 @@ from django.db import IntegrityError, connection
 from django.db.models.signals import post_migrate
 from django.test import Client
 from django.utils import timezone
-from sandcorp_authkit.testing import FakeTokenEndpoint
 from sandcorp_kit.auth.models import FederatedSubject
 from sandcorp_kit.core.context import default_tenant
 from sandcorp_kit.core.models import Membership, Tenant
@@ -19,6 +18,7 @@ from sandcorp_kit.perm.models import Role, RoleAssignment
 
 from core import kit_seed
 from core.kit_seed import SeedResult, ensure_owner_membership, seed_owner
+from tests.auth_fakes import FakeTokenEndpoint
 from tests.test_admin_login import start_login
 
 SUB = "owner"

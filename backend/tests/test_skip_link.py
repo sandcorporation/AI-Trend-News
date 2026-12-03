@@ -5,8 +5,8 @@ import re
 import pytest
 from django.test import Client
 from django.utils import timezone
-from sandcorp_authkit.testing import FixedClock
 
+from tests.auth_fakes import FixedClock
 from tests.test_public_site import make_article
 
 pytestmark = pytest.mark.django_db

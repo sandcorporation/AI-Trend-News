@@ -6,13 +6,13 @@ from pathlib import Path
 import pytest
 from django.core.management import call_command
 from django.utils import timezone
-from sandcorp_authkit.testing import FixedClock
 from sandcorp_kit.mcp.registry import TOOLS
 
 from adapters.discord import DiscordNotifier, FakeNotifier, set_notifier
 from collection.models import Source
 from editor.models import Alert, EditorRun
 from services.editor_runs import finish_run, start_run
+from tests.auth_fakes import FixedClock
 
 PROMPT = Path(__file__).resolve().parents[2] / "automation" / "editor.md"
 

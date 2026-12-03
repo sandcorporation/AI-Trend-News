@@ -1,9 +1,9 @@
-"""`owner_only` 대체(#256): 키트 검증을 통과한 토큰에 더 거는 소유자 검사.
+"""키트 검증을 통과한 토큰에 더 거는 소유자 검사(#256·#258) — 요청 경로(`BearerMiddleware`)와 admin
+로그인 콜백(`core/auth_adapter.py`)이 같은 키트 `validate_access_token`을 부르므로 둘 다에 걸린다.
 
-authkit `owner_only(AUTH_OWNER_SUB)`는 `sub` 일치뿐 아니라 `acct` 클레임이 있는 토큰(멤버 토큰)도
-거절했다. 키트 `FederatedSubject` 존재만으로는 모자라서 키트 `register_check`로 같은 규칙을 건다.
-소셜 로그인으로 얻은 소유자 토큰(`amr`에 `fed`)도 거절한다 — authkit 0.2.0은 `amr`를 보지 않았으므로
-이 한 가지는 켠 묶음이 더 엄격하다(#256 「동작이 바뀌는 곳」).
+`sub`가 `AUTH_OWNER_SUB`와 같아야 하고 `acct` 클레임이 있는 토큰(멤버 토큰)과 소셜 로그인으로 얻은
+소유자 토큰(`amr`에 `fed`)은 거절한다. 키트 `FederatedSubject` 존재만으로는 모자라서 키트
+`register_check`로 건다.
 
 사유 문자열은 보안 기록(`auth.token.rejected`)의 `meta.reason`에만 남고, 키트 응답은
 사유와 무관하게 같다.

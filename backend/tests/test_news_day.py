@@ -9,11 +9,11 @@ from django.core.cache import cache
 from django.test import Client
 from django.utils.html import escape
 from PIL import Image
-from sandcorp_authkit.testing import FixedClock
 
 from articles.models import Article, Category
 from services import articles as svc
 from services import og_card
+from tests.auth_fakes import FixedClock
 from tests.test_public_site import make_article
 
 pytestmark = pytest.mark.django_db
