@@ -27,8 +27,8 @@ permissions: {}
 jobs:
   check:
     uses: ./.github/workflows/pr-check.yml
-    # checks·pull-requests 읽기는 재시험 판정(#295). actions: write는 pr-check의 잡 「빨리 멈춤」 선언 때문에 줘야 실행이
-    # 시작되지만, 그 잡은 pull_request에서만 돌아 여기서는 쓰이지 않는다(다른 잡은 contents: read).
+    # checks·pull-requests 읽기는 재시험 판정(#295). actions: write는 pr-check의 필수 세 잡이 선언한 권한(실패 시 실행 취소 단계) 때문에
+    # 줘야 실행이 시작되지만, 그 단계는 pull_request에서만 돌아 여기서는 쓰이지 않는다.
     permissions:
       contents: read
       checks: read
