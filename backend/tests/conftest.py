@@ -4,9 +4,11 @@ Static fixture files (Vite manifest, later RSS/HTML samples) live in tests/fixtu
 Fake adapters get registered here as they appear.
 """
 
+import ipaddress
 import os
 import resource
 import secrets
+import socket
 import time
 from collections.abc import Generator, Iterator
 from dataclasses import dataclass
@@ -37,6 +39,46 @@ from services import runtime_settings
 from tests.auth_fakes import FakeJwks, FakeTokenEndpoint, FixedClock
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+# --- 바깥 망 해석 차단 (CI 기법 A12) ---
+# 가짜 없는 호출이 실제로 나가지 않게 이름 해석에서 막는다. 루프백·시험 DB(`DB_HOST`)만 통과.
+# 앱이 연결 오류를 삼켜도 놓치지 않게, 시도를 적어 두고 그 시험을 정리 단계에서 실패시킨다.
+# mysqlclient(C)와 자식 프로세스의 해석은 여기를 지나지 않는다.
+outbound_attempts: list[str] = []
+_real_getaddrinfo = socket.getaddrinfo
+
+
+class OutboundBlocked(socket.gaierror):
+    pass
+
+
+def _is_local(host: str) -> bool:
+    if host in {"", "localhost", os.environ.get("DB_HOST", "127.0.0.1")}:
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_unspecified
+
+
+def _guarded_getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+    name = host.decode() if isinstance(host, bytes) else host
+    if name is not None and not _is_local(name):
+        outbound_attempts.append(name)
+        raise OutboundBlocked(socket.EAI_NONAME, f"시험에서 바깥 주소를 해석하지 않는다: {name}")
+    return _real_getaddrinfo(host, *args, **kwargs)
+
+
+socket.getaddrinfo = _guarded_getaddrinfo
+
+
+@pytest.fixture(autouse=True)
+def no_outbound_resolution() -> Iterator[None]:
+    outbound_attempts.clear()
+    yield
+    assert not outbound_attempts, f"바깥 주소 해석 시도(가짜를 끼운다): {outbound_attempts}"
 
 
 @pytest.fixture(autouse=True)
