@@ -103,7 +103,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # PR이 새로 더한 */migrations/*.py만 본다. 통과 표시 `# sandcorp: destructive-ok — <이유>`(jenkins-shared README).
-      - run: exit 1
       - run: bash scripts/ci/migrate-guard.sh "origin/${{ github.base_ref }}"
 
   frontend:
