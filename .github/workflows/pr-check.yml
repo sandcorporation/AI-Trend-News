@@ -6,11 +6,16 @@
 # 그때 github.event_name·github.ref는 부른 쪽(push, refs/heads/main) 것이라 아래 캐시 저장 조건이 그대로 main에서 돈다.
 # 캐시(#177): 모든 실행이 복원(actions/cache/restore)하고 저장(actions/cache/save)은 main push에서만 한다 —
 # PR에서 만든 캐시는 그 PR 안에서만 쓰여 남의 PR이 못 쓰고 저장소 10GB 한도만 먹는다. PR은 main 캐시를 복원한다.
+# 초안(draft) PR은 린트·타입·바뀐 쪽 시험만(frontend 빌드·안 바뀐 쪽 잡 없음), ready_for_review에서 전체를 돈다(#295).
+# 같은 내용 재시험 없음(#295): 전체 PR 검사가 통과하면 잡 「전체 검사 통과 <tree>」가 남는다. main push는 병합 커밋의 tree와
+# 같은 이름의 성공 검사가 그 PR head에 있으면 린트·시험·빌드 단계를 건너뛰고 캐시 갱신(의존성·mypy)만 한다(scripts/ci/reuse.sh).
+# PR에서 잡 하나가 실패하면 잡 「빨리 멈춤」이 실행을 취소한다(#295, scripts/ci/fail_fast.sh).
 # `exp/` 갈래(실험용) PR은 잡 「파괴적 migrate」가 맨 앞 단계에서 실패시킨다.
 name: PR 검사
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
     branches-ignore: [staging]
   workflow_call:
 
@@ -30,14 +35,23 @@ env:
   PNPM_VERSION: "11.25.0"
 
 jobs:
-  # 바뀐 파일이 전부 문서면 무거운 잡을 건너뛴다(#291). 문서의 정의는 scripts/ci/plan.sh 한 곳.
-  # push(main)·workflow_call·수동 실행, 목록을 못 구한 경우는 모두 전체(heavy=true).
+  # 바뀐 파일이 전부 문서면 무거운 잡을 건너뛴다(#291), 초안은 바뀐 쪽만(#295). 판정은 scripts/ci/plan.sh 한 곳.
+  # push(main)·workflow_call·수동 실행, 목록을 못 구한 경우는 모두 전체.
   plan:
     name: 검사 계획
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      contents: read
+      checks: read
+      pull-requests: read
     outputs:
       heavy: ${{ steps.plan.outputs.heavy }}
+      full: ${{ steps.plan.outputs.full }}
+      frontend: ${{ steps.plan.outputs.frontend }}
+      backend: ${{ steps.plan.outputs.backend }}
+      tree: ${{ steps.tree.outputs.tree }}
+      reuse: ${{ steps.reuse.outputs.reuse }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,12 +62,23 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
           if [ "$EVENT" = "pull_request" ] && [ -n "$BASE_REF" ]; then
             bash scripts/ci/plan.sh "origin/$BASE_REF"
           else
-            echo "heavy=true" | tee -a "$GITHUB_OUTPUT"
+            printf 'heavy=true\nfull=true\nfrontend=true\nbackend=true\n' | tee -a "$GITHUB_OUTPUT"
           fi
+      # PR에서는 시험하는 병합 커밋(refs/pull/N/merge)의 tree다.
+      - name: 시험하는 tree
+        id: tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - name: 이미 통과한 tree인지(main push)
+        id: reuse
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/reuse.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA"
 
   migrate-guard:
     name: 파괴적 migrate
@@ -79,7 +104,7 @@ jobs:
   frontend:
     name: frontend
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.heavy != 'false' }}
+    if: ${{ !cancelled() && needs.plan.outputs.frontend != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:
@@ -103,10 +128,14 @@ jobs:
           key: pnpm-store-${{ runner.os }}-node${{ env.NODE_VERSION }}-pnpm${{ env.PNPM_VERSION }}-${{ hashFiles('frontend/pnpm-lock.yaml') }}
           restore-keys: pnpm-store-${{ runner.os }}-node${{ env.NODE_VERSION }}-pnpm${{ env.PNPM_VERSION }}-
       - run: pnpm install --frozen-lockfile --prefer-offline
-      - run: pnpm lint
-      - run: pnpm typecheck
-      - run: pnpm test
-      - run: pnpm build
+      - if: needs.plan.outputs.reuse != 'true'
+        run: pnpm lint
+      - if: needs.plan.outputs.reuse != 'true'
+        run: pnpm typecheck
+      - if: needs.plan.outputs.reuse != 'true'
+        run: pnpm test
+      - if: needs.plan.outputs.reuse != 'true' && needs.plan.outputs.full != 'false'
+        run: pnpm build
       - name: pnpm store 저장(main만)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm-store.outputs.path != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -117,7 +146,7 @@ jobs:
   backend:
     name: backend
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.heavy != 'false' }}
+    if: ${{ !cancelled() && needs.plan.outputs.backend != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
@@ -130,17 +159,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: production 승격 스크립트 시험
-        run: bash scripts/ci/promote_test.sh
-      # service container는 mysqld 인자를 못 받아 docker run으로 띄운다(scripts/ci/check.sh와 같은 옵션).
+      - name: CI 스크립트 시험
+        if: needs.plan.outputs.reuse != 'true'
+        run: |
+          bash scripts/ci/promote_test.sh
+          bash scripts/ci/plan_test.sh
+          bash scripts/ci/reuse_test.sh
+          bash scripts/ci/fail_fast_test.sh
+      # service container는 mysqld 인자를 못 받아 docker run으로 띄운다(이미지·콜레이션은 scripts/ci/check.sh와 같다).
+      # 시험 DB는 디스크에 쓰지 않는다(#295): 데이터 디렉터리 tmpfs, 이진 로그·performance_schema 끔, 로그 flush 미룸.
       # 이미지 pull(약 15초)을 배경으로 돌려 의존성 설치와 겹친다 — 준비는 아래 「시험 DB 준비 기다림」이 본다.
       - name: 시험 DB (mysql:26.10.0, 배경)
+        if: needs.plan.outputs.reuse != 'true'
         run: |
-          nohup docker run -d --name db -p 127.0.0.1:3306:3306 \
+          nohup docker run -d --name db -p 127.0.0.1:3306:3306 --tmpfs /var/lib/mysql \
             -e MYSQL_DATABASE=news -e MYSQL_USER=news -e MYSQL_PASSWORD=news -e MYSQL_ROOT_PASSWORD=news-root \
             mysql:26.10.0 \
             --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_as_cs \
-            --skip-log-bin --innodb-flush-log-at-trx-commit=2 --innodb-doublewrite=OFF \
+            --skip-log-bin --performance-schema=OFF --innodb-flush-log-at-trx-commit=0 --innodb-doublewrite=OFF \
             > /tmp/db-start.log 2>&1 &
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -187,6 +223,7 @@ jobs:
           path: ${{ env.UV_CACHE_DIR }}
           key: uv-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-uv${{ env.UV_VERSION }}-${{ hashFiles('backend/uv.lock') }}
       - name: ruff format --check · ruff check
+        if: needs.plan.outputs.reuse != 'true'
         working-directory: backend
         run: uv run ruff format --check . && uv run ruff check .
       - name: mypy
@@ -199,6 +236,7 @@ jobs:
           path: backend/.mypy_cache
           key: mypy-${{ runner.os }}-py${{ env.PYTHON_VERSION }}-${{ hashFiles('backend/uv.lock') }}-${{ github.sha }}
       - name: 시험 DB 준비 기다림
+        if: needs.plan.outputs.reuse != 'true'
         run: |
           for _ in $(seq 1 90); do
             # root로 붙는 것만으로는 초기화 중일 수 있다 — 앱 사용자로 news DB에 붙어야 준비된 것이다.
@@ -214,10 +252,33 @@ jobs:
           docker logs --tail 40 db >&2 || true
           exit 1
       - name: pytest
+        if: needs.plan.outputs.reuse != 'true'
         working-directory: backend
         run: uv run pytest -q
 
-  # 건너뜀(문서만)과 실패를 가르는 마지막 판정. 필수 검사 이름(backend·frontend·파괴적 migrate)은 그대로다.
+  # PR에서 위 세 잡 가운데 하나가 실패하면 실행을 취소한다(#295). actions: write는 이 잡에만 — 시험 코드를 돌리지 않고
+  # 스크립트 하나만 받는다. 판정에는 끼지 않는다(죽으면 느려질 뿐). 포크 PR은 토큰이 읽기 전용이라 경고만 남는다.
+  # main(release의 workflow_call)에서는 돌지 않는다 — 취소하면 이미지 빌드까지 끊긴다.
+  fail-fast:
+    name: 빨리 멈춤
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/fail_fast.sh
+          sparse-checkout-cone-mode: false
+      - name: 실패를 보면 실행 취소
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/fail_fast.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+
+  # 건너뜀(문서만·초안)과 실패·취소를 가르는 마지막 판정. 필수 검사 이름(backend·frontend·파괴적 migrate)은 그대로다.
   verdict:
     name: PR 검사 판정
     needs: [plan, migrate-guard, frontend, backend]
@@ -227,21 +288,34 @@ jobs:
     steps:
       - name: 판정
         env:
-          HEAVY: ${{ needs.plan.outputs.heavy }}
           PLAN: ${{ needs.plan.result }}
+          HEAVY: ${{ needs.plan.outputs.heavy }}
+          WANT_FRONTEND: ${{ needs.plan.outputs.frontend }}
+          WANT_BACKEND: ${{ needs.plan.outputs.backend }}
           MIGRATE: ${{ needs.migrate-guard.result }}
           FRONTEND: ${{ needs.frontend.result }}
           BACKEND: ${{ needs.backend.result }}
           EVENT: ${{ github.event_name }}
         run: |
-          echo "plan=$PLAN heavy=$HEAVY migrate=$MIGRATE frontend=$FRONTEND backend=$BACKEND"
-          if [ "$PLAN" = "success" ] && [ "$HEAVY" = "false" ]; then
-            for r in "$MIGRATE" "$FRONTEND" "$BACKEND"; do
-              [ "$r" = "skipped" ] || { echo "::error::문서만 바뀐 PR인데 잡이 돌았다: $r"; exit 1; }
-            done
-            echo "문서만 바뀜 — 무거운 잡 건너뜀"; exit 0
-          fi
-          [ "$FRONTEND" = "success" ] && [ "$BACKEND" = "success" ] || { echo "::error::frontend·backend가 성공이 아니다"; exit 1; }
-          if [ "$EVENT" = "pull_request" ]; then
-            [ "$MIGRATE" = "success" ] || { echo "::error::파괴적 migrate가 성공이 아니다"; exit 1; }
-          fi
+          echo "plan=$PLAN heavy=$HEAVY migrate=$MIGRATE frontend=$FRONTEND($WANT_FRONTEND) backend=$BACKEND($WANT_BACKEND)"
+          bad=0
+          expect() {  # 잡 이름, 결과, 돌아야 하는가(false만 건너뜀)
+            local want=success
+            [ "$3" != "false" ] || want=skipped
+            [ "$2" = "$want" ] || { echo "::error::$1: $2 (기대 $want)"; bad=1; }
+          }
+          [ "$PLAN" = "success" ] || { echo "::error::검사 계획: $PLAN"; bad=1; }
+          expect frontend "$FRONTEND" "$WANT_FRONTEND"
+          expect backend "$BACKEND" "$WANT_BACKEND"
+          [ "$EVENT" != "pull_request" ] || expect "파괴적 migrate" "$MIGRATE" "$HEAVY"
+          exit "$bad"
+
+  # 재시험을 건너뛰는 근거(scripts/ci/reuse.sh): 전체 PR 검사가 이 tree로 모두 성공했을 때만 성공으로 남는다.
+  full-pass:
+    name: 전체 검사 통과 ${{ needs.plan.outputs.tree }}
+    needs: [plan, migrate-guard, frontend, backend]
+    if: github.event_name == 'pull_request' && needs.plan.outputs.full == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "통과"
