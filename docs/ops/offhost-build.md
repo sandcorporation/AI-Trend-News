@@ -18,7 +18,7 @@ PR ─▶ Actions pr-check.yml: 검사·타입 확인·테스트
 - `pr-check.yml`은 PR 검증을 하고, `release.yml`은 같은 검사를 이미지 빌드와 병렬로 수행한다. 둘 다 통과해야 `production`으로 승격된다.
 - 초안 PR은 린트·타입·바뀐 쪽(frontend/backend) 시험만 돌고(frontend 빌드 없음), `ready_for_review`에서 전체를 돈다. 문서만 바뀐 PR은 무거운 잡을 건너뛴다(`scripts/ci/plan.sh`).
 - 전체 PR 검사가 통과하면 잡 「전체 검사 통과 <tree>」가 남는다. main 병합 커밋의 tree가 같으면 release의 check는 린트·시험·빌드를 건너뛰고 의존성·mypy 캐시만 갱신한다(`scripts/ci/reuse.sh`). 기준 브랜치가 그 사이 나아갔거나 직접 push·조회 실패면 전체를 다시 돈다.
-- PR에서 `frontend`·`backend`·`파괴적 migrate` 가운데 하나가 실패하면 그 잡의 마지막 단계(`if: failure()`, `gh run cancel`, 잡 단위 `actions: write`)가 실행을 취소한다. 감시 잡은 없다. 취소된 잡까지 다시 돌리려면 「Re-run all jobs」. release에서는 돌지 않는다.
+- PR에서 `frontend`·`backend`·`파괴적 migrate` 가운데 하나가 실패하면 그 잡을 뒤따르는 작은 잡(`취소: <잡>`, `needs`+`if: failure()`, `gh run cancel`, 그 잡에만 `actions: write`)이 실행을 취소한다. 실패한 잡 자신은 이미 끝나 있어 failure로 남고(`--log-failed`가 찾는다) 나머지는 cancelled다. 취소 잡은 판정·전체 검사 통과 잡의 needs에 끼지 않는다. 취소된 잡까지 다시 돌리려면 「Re-run all jobs」. release에서는 돌지 않는다.
 - Jenkins는 `production`에서만 배포한다. 예상 이미지가 GHCR에 없으면 짧게 기다린 뒤 실패한다. Jenkins에서 이미지를 만들거나 검사를 재실행하는 대체 경로는 없다.
 - Jenkins가 Oracle에서 수행하는 배포 순서는 이미지 pull → DB 대기 → migrate → web 교체 및 헬스 확인 → scheduler 교체다. 헬스 확인이 실패하면 이전 성공 이미지로 자동 롤백한다.
 - Actions 인증은 `GITHUB_TOKEN`을 쓴다(image 잡 `packages: write`, promote 잡 `contents: write`). Oracle 호스트는 GHCR 읽기 인증을 사용한다. Jenkins에는 이미지 push 권한이나 빌드용 SSH 자격이 필요하지 않다.
