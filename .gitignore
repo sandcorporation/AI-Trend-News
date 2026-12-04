@@ -7,3 +7,4 @@ __pycache__/
 backend/staticfiles/
 node_modules/
 frontend/dist/
+backend/.test-db-dump/
