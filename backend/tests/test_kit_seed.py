@@ -227,3 +227,18 @@ def test_login_promotion_is_rolled_back_when_its_audit_fails(
     owner.refresh_from_db()
     assert not owner.is_staff and not owner.is_superuser
     assert "_auth_user_id" not in client.session
+
+
+@pytest.mark.django_db
+def test_external_subject_ids_differing_only_in_case_stay_separate() -> None:
+    """MySQL 기본 *_ci 콜레이션이면 `Owner`와 `owner`가 한 행으로 묶인다(DB는 as_cs, ADR 0004)."""
+    users = get_user_model().objects
+    upper = users.create_user("Owner-X", password="pw")
+    lower = users.create_user("owner-x", password="pw")
+    for user in (upper, lower):
+        FederatedSubject.objects.create(
+            iss=settings.AUTH_ISSUER, sub=user.username, user=user, created_at=timezone.now()
+        )
+
+    assert FederatedSubject.objects.get(iss=settings.AUTH_ISSUER, sub="owner-x").user_id == lower.pk
+    assert FederatedSubject.objects.get(iss=settings.AUTH_ISSUER, sub="Owner-X").user_id == upper.pk

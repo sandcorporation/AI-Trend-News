@@ -76,6 +76,27 @@ def test_callback_keeps_a_safe_next_and_drops_an_unsafe_one(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
+    "unsafe",
+    [
+        "//evil.example/x",
+        "///evil.example/x",
+        "/\\evil.example/x",
+        "\\\\evil.example/x",
+        "https:evil.example/x",
+        "javascript:alert(1)",
+    ],
+)
+def test_unsafe_next_values_fall_back_to_admin_index(
+    client: Client, fake_auth_server: FakeTokenEndpoint, unsafe: str
+) -> None:
+    first = client.get(f"{ADMIN}login/", {"next": unsafe})
+    callback = fake_auth_server.approve(first["Location"], sub="owner")
+
+    assert client.get("/auth/callback", callback)["Location"] == ADMIN
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
     ("sub", "scope"),
     [("someone-else", "login"), ("owner", "admin editor")],
     ids=["other-sub", "no-login-scope"],
