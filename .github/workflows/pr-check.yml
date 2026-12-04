@@ -310,7 +310,7 @@ jobs:
           echo "순서 재현: uv run pytest --random-order-seed=$GITHUB_RUN_ID"
           uv run pytest -q --assert=plain --random-order-seed="$GITHUB_RUN_ID" --durations=10 --junitxml="$RUNNER_TEMP/junit.xml"
       - name: 시험 DB 덤프 저장(main만)
-        if: ${{ !cancelled() && needs.plan.outputs.reuse != 'true' && steps.testdb.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('backend/.test-db-dump/test_news.sql') != '' }}
+        if: ${{ !cancelled() && needs.plan.outputs.reuse != 'true' && steps.testdb.outputs.cache-hit != 'true' && hashFiles('backend/.test-db-dump/test_news.sql') != '' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: backend/.test-db-dump
