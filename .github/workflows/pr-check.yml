@@ -9,8 +9,9 @@
 # 초안(draft) PR은 린트·타입·바뀐 쪽 시험만(frontend 빌드·안 바뀐 쪽 잡 없음), ready_for_review에서 전체를 돈다(#295).
 # 같은 내용 재시험 없음(#295): 전체 PR 검사가 통과하면 잡 「전체 검사 통과 <tree>」가 남는다. main push는 병합 커밋의 tree와
 # 같은 이름의 성공 검사가 그 PR head에 있으면 린트·시험·빌드 단계를 건너뛰고 캐시 갱신(의존성·mypy)만 한다(scripts/ci/reuse.sh).
-# PR에서 필수 세 잡 중 하나가 실패하면 그 잡의 마지막 단계(if: failure())가 `gh run cancel`로 실행을 취소한다(#295).
-# 잡 단위 permissions에 actions: write만 더한다. main(workflow_call)에서는 취소하지 않는다 — 이미지 빌드까지 끊긴다.
+# PR에서 필수 세 잡 중 하나가 실패하면 그 잡을 뒤따르는 작은 잡(취소: <잡>, needs + if: always() && 그 잡이 failure — always()라야 run 취소에 자신이 안 끌려 success로 닫힌다)이 `gh run cancel`로 실행을 취소한다(#295).
+# 실패한 잡 자신은 이미 끝나 있어 failure로 남는다(잡 안 단계에서 취소하면 자신도 cancelled가 돼 --log-failed가 못 찾는다).
+# 취소 잡만 actions: write를 갖는다. main(workflow_call)에서는 event_name이 push라 돌지 않는다 — 이미지 빌드까지 끊긴다.
 # `exp/` 갈래(실험용) PR은 잡 「파괴적 migrate」가 맨 앞 단계에서 실패시킨다.
 name: PR 검사
 
@@ -89,7 +90,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-      actions: write
     steps:
       - name: exp/ 갈래 막기
         env:
@@ -104,12 +104,6 @@ jobs:
           persist-credentials: false
       # PR이 새로 더한 */migrations/*.py만 본다. 통과 표시 `# sandcorp: destructive-ok — <이유>`(jenkins-shared README).
       - run: bash scripts/ci/migrate-guard.sh "origin/${{ github.base_ref }}"
-      - name: 실패하면 실행 취소
-        if: failure() && github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: gh run cancel ${{ github.run_id }} || echo "::warning::취소하지 못했다(포크 PR의 읽기 전용 토큰 등) — 나머지 잡이 끝까지 돈다"
 
   frontend:
     name: frontend
@@ -119,7 +113,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-      actions: write
     defaults:
       run:
         working-directory: frontend
@@ -155,12 +148,6 @@ jobs:
         with:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: pnpm-store-${{ runner.os }}-node${{ env.NODE_VERSION }}-pnpm${{ env.PNPM_VERSION }}-${{ hashFiles('frontend/pnpm-lock.yaml') }}
-      - name: 실패하면 실행 취소
-        if: failure() && github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: gh run cancel ${{ github.run_id }} || echo "::warning::취소하지 못했다(포크 PR의 읽기 전용 토큰 등) — 나머지 잡이 끝까지 돈다"
 
   backend:
     name: backend
@@ -170,7 +157,6 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
-      actions: write
     env:
       DB_HOST: 127.0.0.1
       DB_PORT: "3306"
@@ -277,13 +263,49 @@ jobs:
         working-directory: backend
         run: uv run pytest -q
 
-  # 건너뜀(문서만·초안)과 실패·취소를 가르는 마지막 판정. 필수 검사 이름(backend·frontend·파괴적 migrate)은 그대로다.
-      - name: 실패하면 실행 취소
-        if: failure() && github.event_name == 'pull_request'
-        env:
+  cancel-migrate-guard:
+    name: "취소: migrate-guard"
+    needs: migrate-guard
+    if: ${{ always() && needs.migrate-guard.result == 'failure' && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: gh run cancel ${{ github.run_id }} || echo "::warning::취소하지 못했다(포크 PR의 읽기 전용 토큰 등) — 나머지 잡이 끝까지 돈다"
+
+  cancel-frontend:
+    name: "취소: frontend"
+    needs: frontend
+    if: ${{ always() && needs.frontend.result == 'failure' && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run cancel ${{ github.run_id }} || echo "::warning::취소하지 못했다(포크 PR의 읽기 전용 토큰 등) — 나머지 잡이 끝까지 돈다"
+
+  cancel-backend:
+    name: "취소: backend"
+    needs: backend
+    if: ${{ always() && needs.backend.result == 'failure' && github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run cancel ${{ github.run_id }} || echo "::warning::취소하지 못했다(포크 PR의 읽기 전용 토큰 등) — 나머지 잡이 끝까지 돈다"
+
+  # 건너뜀(문서만·초안)과 실패·취소를 가르는 마지막 판정. 필수 검사 이름(backend·frontend·파괴적 migrate)은 그대로다.
 
   verdict:
     name: PR 검사 판정
