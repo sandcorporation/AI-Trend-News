@@ -30,7 +30,7 @@ jobs:
   build:
     name: build (${{ matrix.name }})
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 25
+    timeout-minutes: 3
     strategy:
       fail-fast: false
       matrix:
@@ -46,13 +46,29 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # 입력(Dockerfile이 복사하는 것·이 파일)이 같은 이미지가 이미 있으면 굽지 않고 이 sha 태그만 단다.
+      # 그 이미지의 revision 라벨은 처음 구운 커밋이다(배포는 태그만 본다).
+      - name: 내용 해시
+        id: src
+        run: echo "tag=$(bash scripts/ci/image-hash.sh)" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: 같은 내용 이미지에 태그만
+        id: have
+        env:
+          SRC: ${{ env.IMAGE_REPO }}:${{ steps.src.outputs.tag }}
+          DST: ${{ env.IMAGE_REPO }}:${{ github.sha }}
+        run: |
+          if docker buildx imagetools inspect "$SRC" > /dev/null 2>&1; then
+            docker buildx imagetools create --prefer-index=false -t "$DST" "$SRC"
+            echo "hit=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: 빌드·push
+        if: steps.have.outputs.hit != 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.context }}
@@ -61,10 +77,17 @@ jobs:
           push: true
           provenance: false
           sbom: false
-          tags: ${{ env.IMAGE_REPO }}:${{ github.sha }}
+          tags: |
+            ${{ env.IMAGE_REPO }}:${{ github.sha }}
+            ${{ env.IMAGE_REPO }}:${{ steps.src.outputs.tag }}
+          # Dockerfile의 Docker Hub 기본 이미지를 미러의 고정본으로 받는다(올릴 때 digest를 바꾼다:
+          # docker buildx imagetools inspect <태그>). scripts/ci/pinned-images.sh가 빠짐을 본다.
+          build-contexts: |
+            node:24-alpine=docker-image://mirror.gcr.io/library/node:24-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c
+            python:3.14-slim=docker-image://mirror.gcr.io/library/python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           build-args: ${{ matrix.build_args }}
           cache-from: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache
-          cache-to: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache,mode=max
+          cache-to: type=registry,ref=${{ env.IMAGE_REPO }}:buildcache,mode=max,compression=zstd

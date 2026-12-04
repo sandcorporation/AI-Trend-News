@@ -38,7 +38,7 @@ echo "== 시험 DB (mysql:26.10.0, 네트워크 $net)"
 docker network create "$net" >/dev/null
 docker run -d --name "$db" --network "$net" --network-alias db \
   -e MYSQL_DATABASE=news -e MYSQL_USER=news -e MYSQL_PASSWORD=news -e MYSQL_ROOT_PASSWORD=news-root \
-  mysql:26.10.0 \
+  mirror.gcr.io/library/mysql:26.10.0@sha256:144d9b5b956be348519c6f034d80eb62757c737a5b8991fb4e49bb941b28939d \
   --character-set-server=utf8mb4 --collation-server=utf8mb4_0900_as_cs \
   --skip-log-bin --innodb-flush-log-at-trx-commit=2 --innodb-doublewrite=OFF >/dev/null
 ready=0

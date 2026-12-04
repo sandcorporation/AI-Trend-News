@@ -1,0 +1,19 @@
+# 파일 건수 — 실제 시계를 부르던 옛 시험. 늘리지 않는다(scripts/ci/test_lint.py).
+backend/tests/test_admin_action_permissions.py 1
+backend/tests/test_article_published_at_migration.py 1
+backend/tests/test_article_views.py 2
+backend/tests/test_articles.py 2
+backend/tests/test_collect_ai_filter.py 1
+backend/tests/test_collection.py 4
+backend/tests/test_commentary_admin.py 1
+backend/tests/test_db_collation.py 1
+backend/tests/test_editor_pipeline.py 3
+backend/tests/test_home_layout.py 3
+backend/tests/test_kit_audit.py 3
+backend/tests/test_kit_audit_paths.py 1
+backend/tests/test_kit_install.py 1
+backend/tests/test_kit_seed.py 2
+backend/tests/test_mcp.py 4
+backend/tests/test_outbound.py 1
+backend/tests/test_related_articles.py 1
+backend/tests/test_skip_link.py 1
