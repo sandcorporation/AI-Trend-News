@@ -24,6 +24,8 @@ dev = [
     "mypy>=2.4.0",
     "pytest>=9.1.1",
     "pytest-django>=4.14.0",
+    "pytest-random-order>=1.1",
+    "pytest-timeout>=2.4",
     "ruff>=0.17.1",
     "types-beautifulsoup4>=4.12.0.20250516",
 ]
@@ -45,6 +47,10 @@ select = ["E", "F", "W", "I", "B", "UP", "DJ", "SIM"]
 DJANGO_SETTINGS_MODULE = "config.test_settings"
 testpaths = ["tests"]
 addopts = "-q"
+# 시험 본문의 벽시계 마감(초) — 멈춘 시험이 잡 한도를 다 쓰지 않게. 첫 시험의 시험 DB 생성이 걸려
+# 준비·정리는 재지 않는다. 본문 CPU 한도는 conftest.py.
+timeout = 10
+timeout_func_only = true
 filterwarnings = ["ignore:No directory at:UserWarning"]
 
 [tool.mypy]

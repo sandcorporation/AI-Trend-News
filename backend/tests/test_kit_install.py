@@ -58,6 +58,7 @@ def test_kit_system_checks_clean() -> None:
     call_command("check", fail_level="WARNING")
 
 
+@pytest.mark.django_db  # 모델 점검이 MySQL 서버 정보를 읽는다(프로세스에 캐시가 없으면)
 def test_no_system_check_is_silenced_and_no_warning_is_left() -> None:
     """유예 목록이 없다(#258): `CredentialBoundary`가 CSRF 앞이라 `kit_auth.W005`가 나지 않는다.
     `run_checks()`는 유예 목록을 적용하지 않으므로 경고가 하나도 없어야 한다."""
@@ -119,6 +120,7 @@ def test_kit_0_4_0_runs_only_installed_app_migrations() -> None:
     ]
 
 
+@pytest.mark.django_db  # 위와 같다
 def test_kit_0_4_0_checks_do_not_grow() -> None:
     """`check`·`check --deploy`에 키트 경고·오류가 늘지 않는다(#259 선행 — 키트 0.4.0 올리기):
     `kit_auth.E005`(ON_BEARER_REJECTED)·`kit_core.W181`(읽지 않는 옛 설정 키)가 이 앱에선 나지
