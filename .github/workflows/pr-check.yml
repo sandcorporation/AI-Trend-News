@@ -287,14 +287,34 @@ jobs:
           cat /tmp/db-start.log >&2 || true
           docker logs --tail 40 db >&2 || true
           exit 1
+      # 시험 DB 덤프(A3): 마이그레이션을 끝낸 시험 DB를 mysqldump로 떠 캐시하면 같은 입력(마이그레이션·락·설정)의 다음 실행은
+      # 마이그레이션 없이 읽어 넣는다(backend/tests/db_dump.py). MySQL에는 TEMPLATE 복제가 없어 덤프가 그 몫이다.
+      - name: 시험 DB 덤프 복원
+        id: testdb
+        if: needs.plan.outputs.reuse != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: backend/.test-db-dump
+          key: testdb-mysql26.10.0-${{ hashFiles('backend/**/migrations/*.py', 'backend/uv.lock', 'backend/config/*.py', 'backend/tests/db_dump.py') }}
       # --assert=plain: assert 재작성 비용을 끈다(비교 값 풀이는 로컬에서 본다). --random-order: 시험끼리 새는지
       # 순서를 바꿔 본다 — 씨앗은 run id(로그 첫 줄) — 같은 씨앗으로 재현한다.
       - name: pytest
         if: needs.plan.outputs.reuse != 'true'
         working-directory: backend
+        env:
+          NEWS_TEST_DB_DUMP: ${{ github.workspace }}/backend/.test-db-dump/test_news.sql
+          NEWS_TEST_DB_EXEC: docker exec -i db
+          NEWS_TEST_DB_ADMIN_PASSWORD: news-root
+          NEWS_TEST_DB_DUMP_WRITE: ${{ steps.testdb.outputs.cache-hit != 'true' && '1' || '' }}
         run: |
           echo "순서 재현: uv run pytest --random-order-seed=$GITHUB_RUN_ID"
           uv run pytest -q --assert=plain --random-order-seed="$GITHUB_RUN_ID" --durations=10 --junitxml="$RUNNER_TEMP/junit.xml"
+      - name: 시험 DB 덤프 저장(main만)
+        if: ${{ !cancelled() && needs.plan.outputs.reuse != 'true' && steps.testdb.outputs.cache-hit != 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('backend/.test-db-dump/test_news.sql') != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: backend/.test-db-dump
+          key: testdb-mysql26.10.0-${{ hashFiles('backend/**/migrations/*.py', 'backend/uv.lock', 'backend/config/*.py', 'backend/tests/db_dump.py') }}
       - name: 느린 시험 요약
         if: ${{ !cancelled() && needs.plan.outputs.reuse != 'true' }}
         run: |

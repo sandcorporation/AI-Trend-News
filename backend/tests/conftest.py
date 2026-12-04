@@ -36,6 +36,7 @@ from adapters.portfolio import FakeGateway, set_gateway
 from core import auth_adapter
 from core.vite import _read_manifest
 from services import runtime_settings
+from tests import db_dump
 from tests.auth_fakes import FakeJwks, FakeTokenEndpoint, FixedClock
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -369,3 +370,48 @@ def _load_urlconf_before_any_test() -> None:
     from django.urls import get_resolver
 
     assert get_resolver().url_patterns
+
+
+# --- 시험 DB를 덤프에서 세운다 (CI 기법 A3, `tests/db_dump.py`) ---
+# 같은 입력의 지난 실행이 뜬 덤프가 있으면(`NEWS_TEST_DB_DUMP`) 마이그레이션 없이 읽어 넣는다.
+# 덤프가 없고 `NEWS_TEST_DB_DUMP_WRITE=1`이면 평소대로 세운 직후(시험이 행을 만들기 전) 떠 둔다.
+
+
+def _dump_ready() -> bool:
+    path = db_dump.dump_path()
+    return path is not None and path.is_file()
+
+
+@pytest.fixture(scope="session")
+def django_db_keepdb(django_db_keepdb: bool) -> bool:
+    """덤프를 읽어 넣은 DB는 Django가 다시 만들지 않는다(마이그레이션은 이미 적용돼 있다)."""
+    return django_db_keepdb or _dump_ready()
+
+
+@pytest.fixture(scope="session")
+def _restore_db_dump(django_test_environment: None) -> Iterator[None]:
+    path = db_dump.dump_path()
+    if path is None or not _dump_ready():
+        yield
+        return
+    from django.db import connections
+
+    db = connections["default"].settings_dict
+    name = connections["default"].creation._get_test_db_name()  # type: ignore[attr-defined]
+    db_dump.restore(db, name, path)
+    yield
+    db_dump.drop(db, name)
+
+
+@pytest.fixture(scope="session")
+def django_db_setup(_restore_db_dump: None, django_db_setup: None) -> Iterator[None]:
+    path = db_dump.dump_path()
+    if path is not None and not _dump_ready() and os.environ.get("NEWS_TEST_DB_DUMP_WRITE") == "1":
+        from django.db import connections
+
+        db_dump.dump(
+            connections["default"].settings_dict,
+            connections["default"].settings_dict["NAME"],  # 세운 뒤의 NAME이 시험 DB 이름이다
+            path,
+        )
+    yield
