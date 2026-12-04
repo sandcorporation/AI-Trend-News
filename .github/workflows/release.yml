@@ -3,6 +3,7 @@
 # (Jenkinsfile → jenkins-shared sandcorpDeploy deployFrom: 'production').
 #
 #   check   pr-check.yml(workflow_call) — PR과 같은 린트·타입·시험. 깨지면 승격이 없다.
+#           병합 커밋의 tree가 전체 PR 검사를 이미 통과했으면 시험은 건너뛰고 캐시만 갱신한다(#295, scripts/ci/reuse.sh).
 #   image   check와 병렬. image.yml(workflow_call) — 이미지마다 matrix 잡 하나, ghcr <이미지>:<sha>.
 #           check 산출물에 기대지 않는다. check가 깨져도 이미지는 오를 수 있지만 승격되지 않아 배포되지 않는다.
 #   promote needs check·image. production을 이 sha로 fast-forward만(scripts/ci/promote.sh ff).
@@ -12,7 +13,7 @@
 #
 # 보안 규칙(공개 저장소):
 #   - push: main만. pull_request·pull_request_target 없음. GitHub 호스팅 실행기만. 액션은 SHA 고정. 다른 secrets 없음.
-#   - 워크플로 기본 권한은 없음. check는 contents: read, image는 packages: write, contents: write는 promote 잡에만.
+#   - 워크플로 기본 권한은 없음. check는 읽기(와 위 job 주석의 actions: write), image는 packages: write, contents: write는 promote 잡에만.
 #   - GITHUB_TOKEN의 push는 다른 워크플로를 깨우지 않는다(production push로 Actions가 다시 돌지 않는다).
 #     저장소 웹훅(Jenkins githubPush)은 깨운다.
 name: release
@@ -26,8 +27,13 @@ permissions: {}
 jobs:
   check:
     uses: ./.github/workflows/pr-check.yml
+    # checks·pull-requests 읽기는 재시험 판정(#295). actions: write는 pr-check의 잡 「빨리 멈춤」 선언 때문에 줘야 실행이
+    # 시작되지만, 그 잡은 pull_request에서만 돌아 여기서는 쓰이지 않는다(다른 잡은 contents: read).
     permissions:
       contents: read
+      checks: read
+      pull-requests: read
+      actions: write
 
   image:
     uses: ./.github/workflows/image.yml
