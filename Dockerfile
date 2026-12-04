@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1
 # One image: the Vite build is baked in and collected into Django's static files (served by whitenoise).
 # Built as linux/arm64 and published to GHCR by GitHub Actions (.github/workflows/image.yml).
 # oracle only pulls; also builds on x86 for local checks.
