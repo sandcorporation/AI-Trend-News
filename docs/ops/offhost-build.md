@@ -22,7 +22,7 @@ PR ─▶ Actions pr-check.yml: 검사·타입 확인·테스트
 - 이미지 입력(`scripts/ci/image-hash.sh`의 경로)이 같은 `:src-<해시>`가 GHCR에 있으면 굽지 않고 `<sha>` 태그만 단다. 이때 이미지의 revision 라벨은 처음 구운 커밋이다.
 - Docker Hub 이미지는 `mirror.gcr.io`의 digest 고정본을 받는다(Dockerfile의 `FROM`은 `image.yml`의 `build-contexts`로 대체, mysql은 `pr-check.yml`·`scripts/ci/check.sh`). digest는 손으로 올린다: `docker buildx imagetools inspect <태그>`.
 - backend 잡이 워크플로·시험 정적 검사를 돈다: actionlint, 잡 한도, 시험 쪼개기 금지(`split-lint.py`), 고정 대기·실제 시계(`test_lint.py`, 기준선 `test-clock-baseline.txt`), 이미지 고정(`pinned-images.sh`).
-- 린트·타입은 시험과 겹쳐 돈다(`scripts/ci/ci-static.sh`). pytest는 `--assert=plain --random-order`(순서 재현: 로그의 `--random-order-seed=<값>`), 시험 본문 10초 마감, 느린 시험 상위는 step summary에 남는다. pnpm은 corepack 캐시에서 꺼낸다(`package.json`의 `packageManager`).
+- 린트·타입은 시험과 겹쳐 돈다(`scripts/ci/ci-static.sh`). pytest는 `--assert=plain --random-order`(순서 재현: `--random-order-seed=<run id>`), 시험 본문 10초 마감, 느린 시험 상위는 step summary에 남는다. pnpm은 corepack 캐시에서 꺼낸다(`package.json`의 `packageManager`).
 - PR에서 `frontend`·`backend`·`파괴적 migrate` 가운데 하나가 실패하면 그 잡을 뒤따르는 작은 잡(`취소: <잡>`, `needs`+`if: always() && needs.<잡>.result == 'failure'`, `gh run cancel`, 그 잡에만 `actions: write`)이 실행을 취소한다. 실패한 잡 자신은 이미 끝나 있어 failure로 남고(`--log-failed`가 찾는다) 나머지는 cancelled다. 취소 잡은 판정·전체 검사 통과 잡의 needs에 끼지 않는다. 취소된 잡까지 다시 돌리려면 「Re-run all jobs」. release에서는 돌지 않는다.
 - Jenkins는 `production`에서만 배포한다. 예상 이미지가 GHCR에 없으면 짧게 기다린 뒤 실패한다. Jenkins에서 이미지를 만들거나 검사를 재실행하는 대체 경로는 없다.
 - Jenkins가 Oracle에서 수행하는 배포 순서는 이미지 pull → DB 대기 → migrate → web 교체 및 헬스 확인 → scheduler 교체다. 헬스 확인이 실패하면 이전 성공 이미지로 자동 롤백한다.

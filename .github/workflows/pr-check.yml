@@ -288,11 +288,13 @@ jobs:
           docker logs --tail 40 db >&2 || true
           exit 1
       # --assert=plain: assert 재작성 비용을 끈다(비교 값 풀이는 로컬에서 본다). --random-order: 시험끼리 새는지
-      # 순서를 바꿔 본다 — 실패하면 로그 머리의 --random-order-seed=<값>으로 재현한다.
+      # 순서를 바꿔 본다 — 씨앗은 run id(로그 첫 줄) — 같은 씨앗으로 재현한다.
       - name: pytest
         if: needs.plan.outputs.reuse != 'true'
         working-directory: backend
-        run: uv run pytest -q --assert=plain --random-order --durations=10 --junitxml="$RUNNER_TEMP/junit.xml"
+        run: |
+          echo "순서 재현: uv run pytest --random-order-seed=$GITHUB_RUN_ID"
+          uv run pytest -q --assert=plain --random-order-seed="$GITHUB_RUN_ID" --durations=10 --junitxml="$RUNNER_TEMP/junit.xml"
       - name: 느린 시험 요약
         if: ${{ !cancelled() && needs.plan.outputs.reuse != 'true' }}
         run: |
