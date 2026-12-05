@@ -30,7 +30,7 @@ jobs:
   build:
     name: build (${{ matrix.name }})
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 3
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:

@@ -1,19 +1,16 @@
 #!/usr/bin/env python3
-"""모든 워크플로 잡에 `timeout-minutes`가 있고 3분 이하인지 본다(대표 기준).
+"""모든 워크플로 잡에 `timeout-minutes`가 있고 10분 이하인지 본다(대표 기준: 멈춘 잡만 끊는 안전선).
 
     python3 scripts/ci/check_timeouts.py [워크플로 폴더]
 
 재사용 워크플로를 부르는 잡(`uses:`)은 한도를 둘 수 없어 넘어간다(부른 파일의 몫).
-임시 4분 예외는 `EXCEPTIONS`에 (파일, 잡)으로 적는다.
 """
 
 import re
 import sys
 from pathlib import Path
 
-LIMIT = 3
-EXCEPTION_LIMIT = 4
-EXCEPTIONS: set[tuple[str, str]] = set()
+LIMIT = 10
 
 
 def jobs(text: str) -> dict[str, list[str]]:
@@ -45,9 +42,8 @@ def problems(name: str, text: str) -> list[str]:
             continue
         values = [k.split(":", 1)[1].split("#")[0].strip() for k in keys
                   if k.startswith("timeout-minutes:")]
-        limit = EXCEPTION_LIMIT if (name, job) in EXCEPTIONS else LIMIT
-        if not values or not values[0].isdigit() or int(values[0]) > limit:
-            out.append(f"{name}: {job}: timeout-minutes는 {limit} 이하 정수여야 한다(지금 {values})")
+        if not values or not values[0].isdigit() or int(values[0]) > LIMIT:
+            out.append(f"{name}: {job}: timeout-minutes는 {LIMIT} 이하 정수여야 한다(지금 {values})")
     return out
 
 

@@ -18,7 +18,7 @@ PR ─▶ Actions pr-check.yml: 검사·타입 확인·테스트
 - `pr-check.yml`은 PR 검증을 하고, `release.yml`은 같은 검사를 이미지 빌드와 병렬로 수행한다. 둘 다 통과해야 `production`으로 승격된다.
 - 초안 PR은 린트·타입·바뀐 쪽(frontend/backend) 시험만 돌고(frontend 빌드 없음), `ready_for_review`에서 전체를 돈다. 문서만 바뀐 PR은 무거운 잡을 건너뛴다(`scripts/ci/plan.sh`).
 - 전체 PR 검사가 통과하면 잡 「전체 검사 통과 <tree>」가 남는다. main 병합 커밋의 tree가 같으면 release의 check는 린트·시험·빌드를 건너뛰고 의존성·mypy 캐시만 갱신한다(`scripts/ci/reuse.sh`). 기준 브랜치가 그 사이 나아갔거나 직접 push·조회 실패면 전체를 다시 돈다.
-- 모든 잡의 한도는 `timeout-minutes: 3`이다(`scripts/ci/check_timeouts.py`; 4분 임시 예외는 그 파일의 `EXCEPTIONS`). 계획·취소·판정 잡은 `ubuntu-slim`.
+- 모든 잡의 한도는 `timeout-minutes: 10`이다(`scripts/ci/check_timeouts.py`; 멈춘 잡만 끊는 안전선이며 잡 시간으로 시험을 판정하지 않는다). 계획·취소·판정 잡은 `ubuntu-slim`.
 - 이미지 입력(`scripts/ci/image-hash.sh`의 경로)이 같은 `:src-<해시>`가 GHCR에 있으면 굽지 않고 `<sha>` 태그만 단다. 이때 이미지의 revision 라벨은 처음 구운 커밋이다.
 - Docker Hub 이미지는 `mirror.gcr.io`의 digest 고정본을 받는다(Dockerfile의 `FROM`은 `image.yml`의 `build-contexts`로 대체, mysql은 `pr-check.yml`·`scripts/ci/check.sh`). digest는 손으로 올린다: `docker buildx imagetools inspect <태그>`.
 - backend 잡이 워크플로·시험 정적 검사를 돈다: actionlint, 잡 한도, 시험 쪼개기 금지(`split-lint.py`), 고정 대기·실제 시계(`test_lint.py`, 기준선 `test-clock-baseline.txt`), 이미지 고정(`pinned-images.sh`).
