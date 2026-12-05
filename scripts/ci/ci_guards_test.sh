@@ -13,7 +13,7 @@ expect() {  # 이름, 기대 종료 코드, 명령…
 }
 
 mkdir -p "$tmp/wf" "$tmp/repo/backend/tests" "$tmp/repo/frontend/src" "$tmp/repo/scripts/ci" "$tmp/repo/.github/workflows"
-printf 'jobs:\n  a:\n    runs-on: x\n    timeout-minutes: 3\n  b:\n    uses: ./x.yml\n' > "$tmp/wf/ok.yml"
+printf 'jobs:\n  a:\n    runs-on: x\n    timeout-minutes: 10\n  b:\n    uses: ./x.yml\n' > "$tmp/wf/ok.yml"
 expect '한도 통과' 0 python3 "$here/check_timeouts.py" "$tmp/wf"
 printf 'jobs:\n  a:\n    runs-on: x\n    timeout-minutes: 15\n' > "$tmp/wf/over.yml"
 expect '한도 초과' 1 python3 "$here/check_timeouts.py" "$tmp/wf"

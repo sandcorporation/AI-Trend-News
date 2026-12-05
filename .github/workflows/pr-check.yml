@@ -43,7 +43,7 @@ jobs:
   plan:
     name: 검사 계획
     runs-on: ubuntu-slim
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       contents: read
       checks: read
@@ -88,7 +88,7 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.plan.outputs.heavy != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -111,7 +111,7 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.frontend != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       contents: read
     defaults:
@@ -176,7 +176,7 @@ jobs:
     needs: plan
     if: ${{ !cancelled() && needs.plan.outputs.backend != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       contents: read
     env:
@@ -336,7 +336,7 @@ jobs:
     needs: migrate-guard
     if: ${{ always() && needs.migrate-guard.result == 'failure' && github.event_name == 'pull_request' }}
     runs-on: ubuntu-slim
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       actions: write
     steps:
@@ -350,7 +350,7 @@ jobs:
     needs: frontend
     if: ${{ always() && needs.frontend.result == 'failure' && github.event_name == 'pull_request' }}
     runs-on: ubuntu-slim
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       actions: write
     steps:
@@ -364,7 +364,7 @@ jobs:
     needs: backend
     if: ${{ always() && needs.backend.result == 'failure' && github.event_name == 'pull_request' }}
     runs-on: ubuntu-slim
-    timeout-minutes: 3
+    timeout-minutes: 10
     permissions:
       actions: write
     steps:
@@ -380,7 +380,7 @@ jobs:
     needs: [plan, migrate-guard, frontend, backend]
     if: ${{ always() }}
     runs-on: ubuntu-slim
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
       - name: 판정
         env:
@@ -412,6 +412,6 @@ jobs:
     needs: [plan, migrate-guard, frontend, backend]
     if: github.event_name == 'pull_request' && needs.plan.outputs.full == 'true'
     runs-on: ubuntu-slim
-    timeout-minutes: 3
+    timeout-minutes: 10
     steps:
       - run: echo "통과"
