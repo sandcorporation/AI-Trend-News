@@ -9,6 +9,8 @@ from collections.abc import Callable
 from django.conf import settings
 from django.core.management import call_command
 
+from services.db_connections import refresh_connections
+
 logger = logging.getLogger("scheduler")
 
 # 실행 순서. 한 곳에서만 고친다.
@@ -30,13 +32,18 @@ CommandCaller = Callable[[str], object]
 def run_cycle(
     commands: tuple[str, ...] = COMMANDS, call: CommandCaller = call_command
 ) -> dict[str, bool]:
-    """명령을 차례로 부른다. 이름 → 성공 여부를 돌려준다. 예외는 기록만 하고 계속한다."""
+    """명령을 차례로 부른다. 이름 → 성공 여부를 돌려준다. 예외는 기록만 하고 계속한다.
+
+    이 프로세스는 요청이 없어 Django가 낡은 연결을 대신 버려 주지 않는다(#308) — 각 명령 앞뒤에서
+    직접 갱신해, DB 재시작 전에 잡은 연결을 한 명령·한 회차 이상 끌지 않는다.
+    """
     results: dict[str, bool] = {}
     for name in commands:
         if name in GATED and not getattr(settings, GATED[name]):
             logger.info("명령 건너뜀: %s (%s 꺼짐)", name, GATED[name])
             continue
         logger.info("명령 시작: %s", name)
+        refresh_connections()
         try:
             call(name)
         except Exception:  # noqa: BLE001 - 한 명령의 어떤 실패도 다음 명령을 막지 않는다
@@ -45,6 +52,8 @@ def run_cycle(
         else:
             logger.info("명령 끝: %s", name)
             results[name] = True
+        finally:
+            refresh_connections()
     return results
 
 
