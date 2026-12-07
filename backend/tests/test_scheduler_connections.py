@@ -5,16 +5,33 @@
 `close_old_connections()`를 불러야 한다. 죽은 연결은 소켓 대신 같은 오류를 내는 가짜로 흉내 낸다.
 """
 
+from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from django.db import connection
+from django.db import connection, connections
 from MySQLdb import OperationalError as DriverOperationalError  # type: ignore[import-untyped]
 
 from collection.models import Source
 from services.scheduler import run_cycle
 
-pytestmark = pytest.mark.django_db(transaction=True)  # 트랜잭션 밖이어야 실제 연결을 닫는다
+pytestmark = pytest.mark.django_db
+
+
+@pytest.fixture(autouse=True)
+def outside_transaction() -> Iterator[None]:
+    """기본 연결을 트랜잭션 밖의 새 연결로 바꾼다(읽기만). 트랜잭션 안에서는 연결을 닫지 않는다.
+
+    `transaction=True`로 비우면 데이터 마이그레이션이 넣은 행이 다른 시험에서 사라진다.
+    """
+    original = connections["default"]
+    fresh = type(original)(original.settings_dict, "default")
+    connections["default"] = fresh
+    try:
+        yield
+    finally:
+        fresh.close()
+        connections["default"] = original
 
 
 class DeadConnection:
