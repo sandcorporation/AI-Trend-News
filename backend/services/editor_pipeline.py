@@ -41,6 +41,7 @@ from services import (
     llm_pricing,
     runtime_settings,
 )
+from services.db_connections import refresh_connections
 from services.editor_classify import JSON, ClassifyInput, Decision, InvalidOutput
 from services.editor_prompts import parse_effort
 
@@ -587,6 +588,7 @@ def _settle(now: datetime) -> list[str]:
         ):
             break
         sleep(editor_batch.POLL_SECONDS)
+        refresh_connections()  # 15분 대기 사이 DB가 다시 시작돼도 새 연결로 본다(#308)
         notes += _advance_pending(get_clock().now())
     return notes
 
