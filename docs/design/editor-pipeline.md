@@ -373,7 +373,7 @@ run_scheduler (매시 25분)
 4. 대표 확인 → **먼저 claude.ai 예약 루틴을 끈다.** 같은 날 `EDITOR_PIPELINE_MODE=live`로 재배포. 순서를 바꾸면 루틴과 파이프라인이 같은 수집물을 두고 경쟁한다(파이프라인 저장이 `ItemAlreadyBundled`로 빠지는 것은 견디지만 같은 뉴스가 두 기사로 생길 수 있다).
 5. 게시 모드 첫 실행 뒤 기사·분석·포스트 초안과 `EditorRun` 메모·비용을 확인한다. 「편집자 미실행」 경보가 조용한지 본다.
 6. 되돌리기: `EDITOR_PIPELINE_MODE=off`로 재배포하고 루틴을 다시 켠다. 파이프라인이 만든 기사는 보통 기사라 그대로 둔다. 예약 중이던 수집물은 미처리로 남아 루틴이 처리한다.
-7. 일주일 안정되면 정리 티켓(티켓 7): editor.md 루틴 전용 절 제거, 운영 문서·CLAUDE.md·용어집을 새 방식으로.
+7. 일주일 안정되면 정리 티켓(티켓 7): editor.md 루틴 전용 절 제거, 운영 문서·`docs/design/editor-implementation.md`·용어집을 새 방식으로.
 
 ## 10. 구현 티켓 (tracer bullet)
 
