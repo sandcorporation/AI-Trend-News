@@ -84,7 +84,7 @@
 - 키트 전송으로 바뀐 동작(받아들였다): 도구 안의 예기치 않은 예외는 JSON-RPC `-32603`이 아니라 `result.isError` +
   `internal_error`(내용 없는 문구), `"arguments": null`은 `-32602`(옛 앱은 `{}`로 봄), 본문 상한은 Django 기본 2.5MB에서
   키트의 1MB로 줄어 넘으면 413이다. 입력 검증 실패의 `-32602 invalid_args`·서비스 오류의 `structuredContent`·편집자의
-  admin 도구 호출 403·`Origin` 검사·2025-03-26 배치는 `CLAUDE.md`의 「MCP(#255)」.
+  admin 도구 호출 403·`Origin` 검사·2025-03-26 배치는 `docs/design/auth.md`의 「MCP」.
 - `Origin` 허용 목록은 `SITE_URL`·`https://claude.ai`와 환경 변수 `MCP_ALLOWED_ORIGINS`다. 목록 밖 Origin은 인증 뒤 403
   `origin_forbidden`이고 키트 보안 기록(`SecurityEvent`)에 `mcp.origin`으로 남는다 — 이 기록이 늘면 커넥터의 Origin이 목록에 없다는 뜻이다.
 - 읽기 도구(`list_*`·`read_item`·`whoami`) 성공 호출도 기본으로 행을 남긴다(`AUDIT_READ_TOOLS="all"`). 편집 슬롯(하루 3번)
