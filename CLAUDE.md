@@ -44,7 +44,7 @@ Single-context: `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents
 - 로컬 실행: `make dev-frontend`(Vite, :5173)와 `make dev-backend`(Django, :8000)를 따로 띄우고 http://localhost:8000 을 연다. Django가 HTML 셸을 내리고 Vite dev 서버의 스크립트를 붙인다.
 - 운영 compose 로컬 확인: `.env.example`을 `.env`로 복사해 값을 채우고(`DJANGO_ALLOWED_HOSTS`에 `localhost`) `make prod-local`(`news-local` 프로젝트로 `docker-compose.prod-local.yml`이 로컬 MySQL을 더해 `deploy/deploy.sh`를 돌린다; `.env`의 `DB_NAME`·`DB_USER`·`DB_PASSWORD`로 만든다) → http://127.0.0.1:18092 . 끝나면 `make prod-local-down`.
 - 운영: CI·PR 검사·테스트·이미지 빌드는 GitHub Actions만 수행하고, main 병합이 `production` 승격을 거쳐 Jenkins 배포로 이어진다. 배포 흐름·되돌리기는 `docs/ops/offhost-build.md`.
-- 명령이 바뀌면 이 절을 같은 티켓에서 고친다. 기능 설명은 이 파일에 쓰지 않고, 그 코드 폴더의 `CLAUDE.md`(여러 폴더에 걸치면 아래 「기능 문서」의 문서)를 같은 티켓에서 고친다.
+- 명령이 바뀌면 이 절을 같은 티켓에서 고친다. 기능 설명은 명세와 이슈에 쓴다. 저장소 문서에는 코드만 봐서는 모르는 함정만 이슈 번호와 함께 한두 줄 남긴다(project-bootstrap references/6-git-conventions.md 「기능 설명」).
 
 ## 기능 문서
 
